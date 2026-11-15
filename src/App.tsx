@@ -1,25 +1,42 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Card, Input, Progress } from "./components/ui";
+import { NoteEditor } from "./components/notes";
+import { TagChip, TagManager, TagPicker } from "./components/tags";
 import { calculateStreak, formatMinutesForDisplay, formatTime, isSessionToday, minutesToSeconds } from "./lib/time";
 import {
   EMPTY_STATE,
+  MAX_NOTE_LENGTH,
   addSession,
   addTask,
+  createTag,
   deleteSession,
   deleteSessions,
   exportData,
   importData,
   readState,
+  removeTag,
   removeTask,
+  setActiveTag,
   setActiveTask,
+  setSessionTag,
   updateAutoSwitch,
+  updateDraftNote,
   updateDurations,
+  updateSessionNote,
   updateSessionTask,
+  updateTag,
   updateTarget
 } from "./lib/storage";
-import type { Mode, PomodoroSession, PomodoroState, PomodoroTask } from "./types";
+import type { Mode, PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask } from "./types";
 
 type SummaryRange = "day" | "week" | "month" | "all";
+type SummaryGroup = "task" | "tag";
+
+const UNGROUPED_KEY = "__none__";
+const UNGROUPED_COLOR = "#71717a";
+
+const SUMMARY_NOTES_PREVIEW = 3;
+const DRAFT_SAVE_DELAY_MS = 400;
 
 function sessionKey(session: PomodoroSession): string {
   return `${session.startedAt}|${session.endedAt}`;
@@ -99,14 +116,20 @@ export default function App() {
   const [restInput, setRestInput] = useState("5");
   const [taskInput, setTaskInput] = useState("");
   const [summaryRange, setSummaryRange] = useState<SummaryRange>("week");
+  const [summaryGroup, setSummaryGroup] = useState<SummaryGroup>("task");
   const [error, setError] = useState<string | null>(null);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
+  const [draftNote, setDraftNote] = useState("");
+  const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
+  const [expandedSummaryRows, setExpandedSummaryRows] = useState<Set<string>>(() => new Set());
 
   const completingRef = useRef(false);
   const importInputRef = useRef<HTMLInputElement>(null);
   const focusStartedAtRef = useRef<string | null>(null);
   const sessionTaskIdRef = useRef<string | null>(null);
   const sessionFocusedSecondsRef = useRef<number | null>(null);
+  const draftNoteRef = useRef("");
+  const draftSaveTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     readState()
@@ -116,8 +139,25 @@ export default function App() {
         setFocusInput(String(data.focusMinutes));
         setRestInput(String(data.restMinutes));
         setRemainingSeconds(durationFor("focus", data));
+        setDraftNote(data.draftNote);
+        draftNoteRef.current = data.draftNote;
       })
       .catch((err: Error) => setError(err.message));
+  }, []);
+
+  useEffect(() => {
+    const flush = () => {
+      if (draftSaveTimerRef.current !== null) {
+        window.clearTimeout(draftSaveTimerRef.current);
+        draftSaveTimerRef.current = null;
+        void updateDraftNote(draftNoteRef.current).catch(() => undefined);
+      }
+    };
+    window.addEventListener("pagehide", flush);
+    return () => {
+      window.removeEventListener("pagehide", flush);
+      flush();
+    };
   }, []);
 
   useEffect(() => {
@@ -156,8 +196,18 @@ export default function App() {
           const taskId = sessionTaskIdRef.current;
           const focusedSeconds = sessionFocusedSecondsRef.current ?? durationFor("focus", state);
           if (startedAt) {
-            const next = await addSession(startedAt, endedAt, taskId, focusedSeconds);
+            cancelDraftSave();
+            const next = await addSession(
+              startedAt,
+              endedAt,
+              taskId,
+              focusedSeconds,
+              draftNoteRef.current,
+              state.activeTagIds
+            );
             setState(next);
+            setDraftNote("");
+            draftNoteRef.current = "";
           }
         }
       } catch (err) {
@@ -190,6 +240,21 @@ export default function App() {
 
   const taskById = useMemo(() => new Map(state.tasks.map((task) => [task.id, task])), [state.tasks]);
   const activeTask = state.activeTaskId ? taskById.get(state.activeTaskId) ?? null : null;
+  const tagById = useMemo(() => new Map(state.tags.map((tag) => [tag.id, tag])), [state.tags]);
+  const activeTags = state.activeTagIds.map((id) => tagById.get(id)).filter((tag): tag is PomodoroTag => !!tag);
+  const tagUsage = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const session of state.sessions) {
+      for (const id of session.tagIds ?? []) {
+        counts.set(id, (counts.get(id) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [state.sessions]);
+
+  function tagsFor(session: PomodoroSession): PomodoroTag[] {
+    return (session.tagIds ?? []).map((id) => tagById.get(id)).filter((tag): tag is PomodoroTag => !!tag);
+  }
 
   const todaySessions = useMemo(() => state.sessions.filter(isSessionToday), [state.sessions]);
   const completedToday = todaySessions.length;
@@ -219,7 +284,7 @@ export default function App() {
 
   const summaryRows = useMemo(() => {
     const start = rangeStart(summaryRange);
-    const totals = new Map<string, number>();
+    const totals = new Map<string, { minutes: number; notes: PomodoroSession[] }>();
 
     for (const session of state.sessions) {
       const ended = new Date(session.endedAt).getTime();
@@ -227,25 +292,77 @@ export default function App() {
         continue;
       }
 
-      const key = session.taskId ?? "__unassigned__";
-      totals.set(key, (totals.get(key) ?? 0) + focusedMinutes(session));
+      const keys =
+        summaryGroup === "task"
+          ? [session.taskId ?? UNGROUPED_KEY]
+          : session.tagIds?.length
+            ? session.tagIds
+            : [UNGROUPED_KEY];
+      for (const key of keys) {
+        const entry = totals.get(key) ?? { minutes: 0, notes: [] };
+        entry.minutes += focusedMinutes(session);
+        if (session.note) {
+          entry.notes.push(session);
+        }
+        totals.set(key, entry);
+      }
     }
 
     return [...totals.entries()]
-      .map(([key, minutes]) => {
-        if (key === "__unassigned__") {
-          return { id: key, name: "Unassigned", minutes, color: "#71717a" };
+      .map(([key, { minutes, notes }]) => {
+        const base = { id: `${summaryGroup}:${key}`, minutes, notes: notes.reverse() };
+        if (key === UNGROUPED_KEY) {
+          return { ...base, name: summaryGroup === "task" ? "Unassigned" : "Untagged", color: UNGROUPED_COLOR };
+        }
+        if (summaryGroup === "tag") {
+          const tag = tagById.get(key);
+          return { ...base, name: tag ? `#${tag.name}` : "Deleted Tag", color: tag?.color ?? UNGROUPED_COLOR };
         }
         const task = taskById.get(key);
-        return {
-          id: key,
-          name: task ? task.name : "Deleted Task",
-          minutes,
-          color: colorForTaskId(key)
-        };
+        return { ...base, name: task ? task.name : "Deleted Task", color: colorForTaskId(key) };
       })
       .sort((a, b) => b.minutes - a.minutes);
-  }, [state.sessions, summaryRange, taskById]);
+  }, [state.sessions, summaryRange, summaryGroup, taskById, tagById]);
+
+  function cancelDraftSave() {
+    if (draftSaveTimerRef.current !== null) {
+      window.clearTimeout(draftSaveTimerRef.current);
+      draftSaveTimerRef.current = null;
+    }
+  }
+
+  function changeDraftNote(value: string) {
+    setDraftNote(value);
+    draftNoteRef.current = value;
+    cancelDraftSave();
+    draftSaveTimerRef.current = window.setTimeout(() => {
+      draftSaveTimerRef.current = null;
+      updateDraftNote(draftNoteRef.current).catch((err: Error) => setError(err.message));
+    }, DRAFT_SAVE_DELAY_MS);
+  }
+
+  async function saveSessionNote(session: PomodoroSession, note: string) {
+    setError(null);
+    try {
+      const next = await updateSessionNote(session.startedAt, session.endedAt, note);
+      setState(next);
+      setEditingNoteKey(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save note.");
+    }
+  }
+
+  function toggleSummaryRowExpanded(id: string) {
+    setExpandedSummaryRows((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  }
 
   function start() {
     setError(null);
@@ -442,6 +559,54 @@ export default function App() {
     }
   }
 
+  async function attempt(action: () => Promise<PomodoroState>): Promise<string | null> {
+    try {
+      setState(await action());
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : "Something went wrong.";
+    }
+  }
+
+  async function commit(action: () => Promise<PomodoroState>) {
+    setError(null);
+    const message = await attempt(action);
+    if (message) {
+      setError(message);
+    }
+  }
+
+  function toggleActiveTag(tagId: string, on: boolean) {
+    void commit(() => setActiveTag(tagId, on));
+  }
+
+  function createActiveTag(name: string) {
+    void commit(async () => {
+      const { tag } = await createTag(name);
+      return setActiveTag(tag.id, true);
+    });
+  }
+
+  function toggleSessionTag(session: PomodoroSession, tagId: string, on: boolean) {
+    void commit(() => setSessionTag(session.startedAt, session.endedAt, tagId, on));
+  }
+
+  function createSessionTag(session: PomodoroSession, name: string) {
+    void commit(async () => {
+      const { tag } = await createTag(name);
+      return setSessionTag(session.startedAt, session.endedAt, tag.id, true);
+    });
+  }
+
+  function deleteTagItem(tag: PomodoroTag) {
+    const count = tagUsage.get(tag.id) ?? 0;
+    const detail = count > 0 ? ` It will be removed from ${count} session${count === 1 ? "" : "s"}.` : "";
+    if (!window.confirm(`Delete tag "${tag.name}"?${detail}`)) {
+      return;
+    }
+    void commit(() => removeTag(tag.id));
+  }
+
   async function toggleAutoSwitch(nextValue: boolean) {
     setError(null);
     try {
@@ -485,6 +650,10 @@ export default function App() {
       setFocusInput(String(next.focusMinutes));
       setRestInput(String(next.restMinutes));
       setRemainingSeconds(durationFor("focus", next));
+      cancelDraftSave();
+      setDraftNote(next.draftNote);
+      draftNoteRef.current = next.draftNote;
+      setEditingNoteKey(null);
       setBackupMessage(`Imported ${next.tasks.length} task(s) and ${next.sessions.length} session(s).`);
     } catch (err) {
       setBackupMessage(err instanceof Error ? err.message : "Failed to import backup.");
@@ -513,6 +682,20 @@ export default function App() {
               <span className="text-zinc-500">Unassigned</span>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-sm text-zinc-300">
+            <span>Tags:</span>
+            {activeTags.map((tag) => (
+              <TagChip key={tag.id} tag={tag} onRemove={() => toggleActiveTag(tag.id, false)} />
+            ))}
+            <TagPicker
+              tags={state.tags}
+              selectedIds={state.activeTagIds}
+              onSetTag={toggleActiveTag}
+              onCreate={createActiveTag}
+              label={activeTags.length > 0 ? "tag" : "add tag"}
+            />
+            <span className="hidden text-[11px] text-zinc-600 sm:inline">applied to each focus session as it finishes</span>
+          </div>
         </Card>
 
         <Card className={`space-y-4 text-center ${isRestMode ? "border-sky-700/60 bg-sky-950/20" : ""}`}>
@@ -528,6 +711,32 @@ export default function App() {
             >
               {modeToggleLabel}
             </Button>
+          </div>
+          <div className="border-t border-zinc-800 pt-4 text-left">
+            <div className="mb-2 flex items-baseline justify-between gap-2">
+              <label htmlFor="session-note" className="text-xs uppercase tracking-wide text-zinc-500">
+                {isRestMode ? "Note for next focus" : "Session note"}
+              </label>
+              <span className="font-mono text-[11px] text-zinc-600">
+                {draftNote.length > MAX_NOTE_LENGTH * 0.8 ? `${draftNote.length}/${MAX_NOTE_LENGTH}` : ""}
+              </span>
+            </div>
+            <textarea
+              id="session-note"
+              value={draftNote}
+              maxLength={MAX_NOTE_LENGTH}
+              rows={2}
+              onChange={(e) => changeDraftNote(e.target.value)}
+              placeholder="Intentions, blockers, what you got done…"
+              className={`w-full resize-y rounded-md border bg-zinc-950/60 px-3 py-2 text-sm leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-600 ${
+                isRestMode ? "border-sky-900/70 focus:border-sky-700" : "border-zinc-800 focus:border-zinc-600"
+              }`}
+            />
+            <p className="mt-1 text-[11px] text-zinc-600">
+              {isRestMode
+                ? "Attaches to your next focus session when it finishes."
+                : "Attaches to this focus session when the timer finishes. Edit it anytime after, too."}
+            </p>
           </div>
           <div className="grid grid-cols-1 gap-3 border-t border-zinc-800 pt-4 text-left sm:grid-cols-2">
             <div className="rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2">
@@ -639,32 +848,125 @@ export default function App() {
         </Card>
 
         <Card className="space-y-4">
-          <div className="flex items-center justify-between">
-            <h2 className="text-sm font-semibold tracking-wide text-zinc-300">Task Focus Summary</h2>
-            <select
-              className="rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1 text-sm text-zinc-200"
-              value={summaryRange}
-              onChange={(e) => setSummaryRange(e.target.value as SummaryRange)}
-            >
-              <option value="day">Today</option>
-              <option value="week">This Week</option>
-              <option value="month">This Month</option>
-              <option value="all">All Time</option>
-            </select>
+          <h2 className="text-sm font-semibold tracking-wide text-zinc-300">Tags</h2>
+          <TagManager
+            tags={state.tags}
+            usage={tagUsage}
+            onCreate={(name) => attempt(async () => (await createTag(name)).state)}
+            onUpdate={(tagId, patch) => attempt(() => updateTag(tagId, patch))}
+            onDelete={deleteTagItem}
+          />
+        </Card>
+
+        <Card className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="text-sm font-semibold tracking-wide text-zinc-300">Focus Summary</h2>
+            <div className="flex items-center gap-2">
+              <div className="inline-flex rounded-md border border-zinc-700 bg-zinc-950 p-0.5 text-xs" role="group" aria-label="Group summary by">
+                {(["task", "tag"] as const).map((group) => (
+                  <button
+                    key={group}
+                    type="button"
+                    aria-pressed={summaryGroup === group}
+                    onClick={() => setSummaryGroup(group)}
+                    className={`rounded px-2.5 py-1 transition ${
+                      summaryGroup === group ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300"
+                    }`}
+                  >
+                    By {group}
+                  </button>
+                ))}
+              </div>
+              <select
+                className="rounded-md border border-zinc-700 bg-zinc-950 px-3 py-1 text-sm text-zinc-200"
+                value={summaryRange}
+                onChange={(e) => setSummaryRange(e.target.value as SummaryRange)}
+              >
+                <option value="day">Today</option>
+                <option value="week">This Week</option>
+                <option value="month">This Month</option>
+                <option value="all">All Time</option>
+              </select>
+            </div>
           </div>
+          {summaryGroup === "tag" && summaryRows.length > 0 ? (
+            <p className="-mt-2 text-[11px] text-zinc-600">Sessions with several tags count toward each of them.</p>
+          ) : null}
           {summaryRows.length === 0 ? (
             <p className="text-sm text-zinc-500">No focused time in this range.</p>
           ) : (
             <div className="space-y-2">
-              {summaryRows.map((row) => (
-                <div key={row.id} className="flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm">
-                  <div className="flex items-center gap-2 text-zinc-300">
-                    <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: row.color }} />
-                    {row.name}
+              {summaryRows.map((row) => {
+                const expanded = expandedSummaryRows.has(row.id);
+                const visibleNotes = expanded ? row.notes : row.notes.slice(0, SUMMARY_NOTES_PREVIEW);
+                const hiddenCount = row.notes.length - visibleNotes.length;
+                return (
+                  <div key={row.id} className="rounded-md border border-zinc-800 bg-zinc-950/60 text-sm">
+                    <div className="flex items-center justify-between px-3 py-2">
+                      <div className="flex items-center gap-2 text-zinc-300">
+                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: row.color }} />
+                        {row.name}
+                        {row.notes.length > 0 ? (
+                          <span className="font-mono text-[11px] text-zinc-600">
+                            · {row.notes.length} note{row.notes.length === 1 ? "" : "s"}
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="font-mono text-zinc-300">{formatMinutesForDisplay(row.minutes)}</span>
+                    </div>
+                    {row.notes.length > 0 ? (
+                      <div className="space-y-3 border-t border-zinc-800/70 px-3 pb-3 pt-3">
+                        {visibleNotes.map((session) => {
+                          const editKey = `summary:${sessionKey(session)}`;
+                          const isEditing = editingNoteKey === editKey;
+                          return (
+                            <figure
+                              key={sessionKey(session)}
+                              className="relative ml-1 border-l-2 pl-3"
+                              style={{ borderColor: `${row.color}80` }}
+                            >
+                              <figcaption className="mb-1 flex items-center gap-2 font-mono text-[11px] tracking-wide text-zinc-500">
+                                <span>{formatSessionStamp(session.startedAt)}</span>
+                                <span className="text-zinc-700">·</span>
+                                <span>{formatSessionDuration(session)}</span>
+                                {!isEditing ? (
+                                  <button
+                                    type="button"
+                                    className="ml-auto text-zinc-600 transition hover:text-zinc-300"
+                                    onClick={() => setEditingNoteKey(editKey)}
+                                  >
+                                    edit
+                                  </button>
+                                ) : null}
+                              </figcaption>
+                              {isEditing ? (
+                                <NoteEditor
+                                  initial={session.note ?? ""}
+                                  onSave={(note) => void saveSessionNote(session, note)}
+                                  onCancel={() => setEditingNoteKey(null)}
+                                />
+                              ) : (
+                                <blockquote className="whitespace-pre-wrap break-words text-[13px] leading-relaxed text-zinc-300">
+                                  {session.note}
+                                </blockquote>
+                              )}
+                            </figure>
+                          );
+                        })}
+                        {row.notes.length > SUMMARY_NOTES_PREVIEW ? (
+                          <button
+                            type="button"
+                            className="ml-1 font-mono text-[11px] text-zinc-500 transition hover:text-zinc-300"
+                            onClick={() => toggleSummaryRowExpanded(row.id)}
+                          >
+                            {expanded ? "show fewer" : `+ ${hiddenCount} more note${hiddenCount === 1 ? "" : "s"}`}
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
                   </div>
-                  <span className="font-mono text-zinc-300">{formatMinutesForDisplay(row.minutes)}</span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </Card>
@@ -702,44 +1004,81 @@ export default function App() {
             <div className="space-y-2">
               {recentSessions.map((session, idx) => {
                 const task = session.taskId ? taskById.get(session.taskId) ?? null : null;
+                const editKey = `recent:${sessionKey(session)}`;
+                const isEditing = editingNoteKey === editKey;
                 return (
-                  <div key={`${session.startedAt}-${session.endedAt}-${idx}`} className="flex items-center justify-between rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm">
-                    <div className="flex items-center text-zinc-300">
-                      <input
-                        type="checkbox"
-                        className="mr-3 h-4 w-4 cursor-pointer accent-rose-500"
-                        checked={selectedSessionKeys.has(sessionKey(session))}
-                        onChange={() => toggleSessionSelected(session)}
+                  <div key={`${session.startedAt}-${session.endedAt}-${idx}`} className="rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center text-zinc-300">
+                        <input
+                          type="checkbox"
+                          className="mr-3 h-4 w-4 cursor-pointer accent-rose-500"
+                          checked={selectedSessionKeys.has(sessionKey(session))}
+                          onChange={() => toggleSessionSelected(session)}
+                        />
+                        <span>{formatSessionStamp(session.startedAt)}</span>
+                        <span className="px-2 text-zinc-600">{"->"}</span>
+                        <span>{formatSessionStamp(session.endedAt)}</span>
+                        <span className="ml-3 inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/70 px-2 py-0.5 text-xs font-medium text-zinc-300">
+                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: task ? colorForTaskId(task.id) : "#71717a" }} />
+                          Task: {task ? task.name : "Unassigned"}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span className="font-mono text-zinc-400">{formatSessionDuration(session)}</span>
+                        <select
+                          className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200"
+                          value={session.taskId ?? ""}
+                          onChange={(e) => void editSessionTask(session, e.target.value === "" ? null : e.target.value)}
+                        >
+                          <option value="">Unassigned</option>
+                          {state.tasks.map((task) => (
+                            <option key={task.id} value={task.id}>
+                              {task.name}
+                            </option>
+                          ))}
+                        </select>
+                        <Button
+                          className="px-2 py-1 text-xs"
+                          onClick={() => setEditingNoteKey(isEditing ? null : editKey)}
+                        >
+                          {session.note ? "Edit note" : "+ Note"}
+                        </Button>
+                        <Button
+                          className="border-rose-800 bg-rose-950/50 px-2 py-1 text-xs text-rose-300 hover:bg-rose-900/60"
+                          onClick={() => void removeSession(session)}
+                        >
+                          Delete
+                        </Button>
+                      </div>
+                    </div>
+                    <div className="ml-7 mt-2 flex flex-wrap items-center gap-1.5">
+                      {tagsFor(session).map((tag) => (
+                        <TagChip key={tag.id} tag={tag} onRemove={() => toggleSessionTag(session, tag.id, false)} />
+                      ))}
+                      <TagPicker
+                        tags={state.tags}
+                        selectedIds={session.tagIds ?? []}
+                        onSetTag={(tagId, on) => toggleSessionTag(session, tagId, on)}
+                        onCreate={(name) => createSessionTag(session, name)}
                       />
-                      <span>{formatSessionStamp(session.startedAt)}</span>
-                      <span className="px-2 text-zinc-600">{"->"}</span>
-                      <span>{formatSessionStamp(session.endedAt)}</span>
-                      <span className="ml-3 inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/70 px-2 py-0.5 text-xs font-medium text-zinc-300">
-                        <span className="h-2 w-2 rounded-full" style={{ backgroundColor: task ? colorForTaskId(task.id) : "#71717a" }} />
-                        Task: {task ? task.name : "Unassigned"}
-                      </span>
                     </div>
-                    <div className="flex items-center gap-3">
-                      <span className="font-mono text-zinc-400">{formatSessionDuration(session)}</span>
-                      <select
-                        className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200"
-                        value={session.taskId ?? ""}
-                        onChange={(e) => void editSessionTask(session, e.target.value === "" ? null : e.target.value)}
+                    {isEditing ? (
+                      <div className="mt-2 pl-7">
+                        <NoteEditor
+                          initial={session.note ?? ""}
+                          onSave={(note) => void saveSessionNote(session, note)}
+                          onCancel={() => setEditingNoteKey(null)}
+                        />
+                      </div>
+                    ) : session.note ? (
+                      <p
+                        className="ml-7 mt-2 line-clamp-2 whitespace-pre-wrap break-words border-l-2 pl-3 text-[13px] leading-relaxed text-zinc-400"
+                        style={{ borderColor: task ? `${colorForTaskId(task.id)}80` : "#71717a80" }}
                       >
-                        <option value="">Unassigned</option>
-                        {state.tasks.map((task) => (
-                          <option key={task.id} value={task.id}>
-                            {task.name}
-                          </option>
-                        ))}
-                      </select>
-                      <Button
-                        className="border-rose-800 bg-rose-950/50 px-2 py-1 text-xs text-rose-300 hover:bg-rose-900/60"
-                        onClick={() => void removeSession(session)}
-                      >
-                        Delete
-                      </Button>
-                    </div>
+                        {session.note}
+                      </p>
+                    ) : null}
                   </div>
                 );
               })}
