@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ButtonHTMLAttributes } from "react";
 import { Button, Card, Input, Progress } from "./components/ui";
 import { NoteEditor } from "./components/notes";
+import { DayTimeline } from "./components/timeline";
 import { TagChip, TagManager, TagPicker } from "./components/tags";
 import { calculateStreak, formatMinutesForDisplay, formatTime, isSessionToday, minutesToSeconds } from "./lib/time";
 import {
@@ -56,6 +57,18 @@ function formatSessionStamp(iso: string): string {
   });
 }
 
+function formatSessionRange(startIso: string, endIso: string): { day: string; times: string } {
+  const start = new Date(startIso);
+  const end = new Date(endIso);
+  const time = (d: Date) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const date = (d: Date) => d.toLocaleDateString([], { month: "short", day: "numeric" });
+  const sameDay = start.toDateString() === end.toDateString();
+  return {
+    day: date(start),
+    times: sameDay ? `${time(start)} – ${time(end)}` : `${time(start)} – ${date(end)} ${time(end)}`
+  };
+}
+
 function focusedMinutes(session: PomodoroSession): number {
   return Math.max(0, Math.round(session.focusedSeconds / 60));
 }
@@ -106,6 +119,67 @@ function rangeStart(range: SummaryRange): number {
   return start.getTime();
 }
 
+/** Compact, equal-width ghost button used for every per-session action so the row reads as one set. */
+function RowAction({
+  danger = false,
+  active = false,
+  className,
+  ...props
+}: ButtonHTMLAttributes<HTMLButtonElement> & { danger?: boolean; active?: boolean }) {
+  const tone = danger
+    ? "text-zinc-400 hover:border-rose-800 hover:bg-rose-950/50 hover:text-rose-300"
+    : active
+      ? "border-zinc-600 bg-zinc-800 text-zinc-100"
+      : "text-zinc-400 hover:border-zinc-600 hover:bg-zinc-800 hover:text-zinc-100";
+  return (
+    <button
+      type="button"
+      {...props}
+      className={`inline-flex h-7 min-w-[4.75rem] items-center justify-center whitespace-nowrap rounded-md border border-zinc-800 px-2.5 text-xs font-medium transition disabled:pointer-events-none disabled:opacity-40 ${tone} ${className ?? ""}`}
+    />
+  );
+}
+
+/** The session's task shown as a chip that is itself the picker, sized to sit in line with tag chips. */
+function TaskSelectChip({
+  task,
+  tasks,
+  onChange
+}: {
+  task: PomodoroTask | null;
+  tasks: PomodoroTask[];
+  onChange: (taskId: string | null) => void;
+}) {
+  const color = task ? colorForTaskId(task.id) : UNGROUPED_COLOR;
+  return (
+    <label
+      className="relative inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-full border py-0.5 pl-2 pr-1.5 text-[11px] font-medium leading-4 transition focus-within:ring-1 focus-within:ring-zinc-500 hover:brightness-125"
+      style={{ borderColor: `${color}66`, backgroundColor: `${color}1a`, color }}
+      title="Change task"
+    >
+      <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
+      <span className="max-w-[12rem] truncate pr-3.5">{task ? task.name : "Unassigned"}</span>
+      {/* Invisible native select over the chip: keeps the OS picker and keyboard support while the chip sizes to its label. */}
+      <select
+        aria-label="Session task"
+        className="absolute inset-0 cursor-pointer appearance-none opacity-0 [&>option]:bg-zinc-900 [&>option]:text-zinc-200"
+        value={task?.id ?? ""}
+        onChange={(e) => onChange(e.target.value === "" ? null : e.target.value)}
+      >
+        <option value="">Unassigned</option>
+        {tasks.map((t) => (
+          <option key={t.id} value={t.id}>
+            {t.name}
+          </option>
+        ))}
+      </select>
+      <svg aria-hidden viewBox="0 0 10 6" className="pointer-events-none absolute right-1.5 h-1.5 w-2.5 opacity-70">
+        <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </label>
+  );
+}
+
 export default function App() {
   const [state, setState] = useState<PomodoroState>(EMPTY_STATE);
   const [mode, setMode] = useState<Mode>("focus");
@@ -130,6 +204,13 @@ export default function App() {
   const sessionFocusedSecondsRef = useRef<number | null>(null);
   const draftNoteRef = useRef("");
   const draftSaveTimerRef = useRef<number | null>(null);
+  const deadlineRef = useRef<number | null>(null);
+
+  function clearFocusSession() {
+    focusStartedAtRef.current = null;
+    sessionTaskIdRef.current = null;
+    sessionFocusedSecondsRef.current = null;
+  }
 
   useEffect(() => {
     readState()
@@ -160,19 +241,31 @@ export default function App() {
     };
   }, []);
 
+  // Count down against a wall-clock deadline rather than decrementing once per tick: browsers throttle
+  // timers in background tabs (down to once a minute), which made a "15 minute" session run far longer.
   useEffect(() => {
     if (!isRunning) {
+      deadlineRef.current = null;
       return;
     }
 
-    const id = window.setInterval(() => {
-      setRemainingSeconds((prev) => Math.max(0, prev - 1));
-    }, 1000);
+    deadlineRef.current = Date.now() + remainingSeconds * 1000;
+    const tick = () => {
+      const deadline = deadlineRef.current;
+      if (deadline !== null) {
+        setRemainingSeconds(Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+      }
+    };
 
+    const id = window.setInterval(tick, 250);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       window.clearInterval(id);
+      document.removeEventListener("visibilitychange", tick);
     };
-  }, [isRunning]);
+    // The deadline is anchored only when a run starts or auto-switch flips the mode mid-run.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRunning, mode]);
 
   useEffect(() => {
     document.title = formatTime(remainingSeconds);
@@ -191,10 +284,13 @@ export default function App() {
     const runCompletion = async () => {
       try {
         if (mode === "focus") {
-          const endedAt = new Date().toISOString();
+          const endedAt = new Date(Math.min(deadlineRef.current ?? Date.now(), Date.now())).toISOString();
           const startedAt = focusStartedAtRef.current;
           const taskId = sessionTaskIdRef.current;
           const focusedSeconds = sessionFocusedSecondsRef.current ?? durationFor("focus", state);
+          // Consume the session immediately. Previously the refs survived an auto-switch into rest, so
+          // starting the next focus reused the old start time (two sessions both "starting" at 01:37).
+          clearFocusSession();
           if (startedAt) {
             cancelDraftSave();
             const next = await addSession(
@@ -217,19 +313,9 @@ export default function App() {
           const nextMode: Mode = mode === "focus" ? "rest" : "focus";
           setMode(nextMode);
           setRemainingSeconds(durationFor(nextMode, state));
-          if (nextMode === "focus") {
-            focusStartedAtRef.current = null;
-            sessionTaskIdRef.current = null;
-            sessionFocusedSecondsRef.current = null;
-          }
         } else {
           setIsRunning(false);
           setRemainingSeconds(0);
-          if (mode === "focus") {
-            focusStartedAtRef.current = null;
-            sessionTaskIdRef.current = null;
-            sessionFocusedSecondsRef.current = null;
-          }
         }
         completingRef.current = false;
       }
@@ -389,11 +475,7 @@ export default function App() {
   function reset() {
     setIsRunning(false);
     setRemainingSeconds(durationFor(mode, state));
-    if (mode === "focus") {
-      focusStartedAtRef.current = null;
-      sessionTaskIdRef.current = null;
-      sessionFocusedSecondsRef.current = null;
-    }
+    clearFocusSession();
   }
 
   function toggleMode() {
@@ -401,11 +483,7 @@ export default function App() {
     const nextMode: Mode = mode === "focus" ? "rest" : "focus";
     setMode(nextMode);
     setRemainingSeconds(durationFor(nextMode, state));
-    if (mode === "focus") {
-      focusStartedAtRef.current = null;
-      sessionTaskIdRef.current = null;
-      sessionFocusedSecondsRef.current = null;
-    }
+    clearFocusSession();
   }
 
   async function saveTarget() {
@@ -445,11 +523,7 @@ export default function App() {
       setState(next);
       setIsRunning(false);
       setRemainingSeconds(durationFor(mode, next));
-      if (mode === "focus") {
-        focusStartedAtRef.current = null;
-        sessionTaskIdRef.current = null;
-        sessionFocusedSecondsRef.current = null;
-      }
+      clearFocusSession();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save durations.");
     }
@@ -641,9 +715,7 @@ export default function App() {
       const next = await importData(await file.text());
       setIsRunning(false);
       setMode("focus");
-      focusStartedAtRef.current = null;
-      sessionTaskIdRef.current = null;
-      sessionFocusedSecondsRef.current = null;
+      clearFocusSession();
       setSelectedSessionKeys(new Set());
       setState(next);
       setTargetInput(String(next.targetPerDay));
@@ -971,6 +1043,14 @@ export default function App() {
           )}
         </Card>
 
+        <Card>
+          <DayTimeline
+            sessions={state.sessions}
+            taskById={taskById}
+            colorFor={(session) => (session.taskId ? colorForTaskId(session.taskId) : UNGROUPED_COLOR)}
+          />
+        </Card>
+
         <Card className="space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-semibold tracking-wide text-zinc-300">Previous Focus Sessions</h2>
@@ -988,13 +1068,9 @@ export default function App() {
                 />
                 Select all
               </label>
-              <Button
-                className="border-rose-800 bg-rose-950/50 px-2 py-1 text-xs text-rose-300 hover:bg-rose-900/60"
-                disabled={selectedRecentCount === 0}
-                onClick={() => void removeSelectedSessions()}
-              >
+              <RowAction danger disabled={selectedRecentCount === 0} onClick={() => void removeSelectedSessions()}>
                 Delete selected ({selectedRecentCount})
-              </Button>
+              </RowAction>
             </div>
           )}
 
@@ -1006,53 +1082,37 @@ export default function App() {
                 const task = session.taskId ? taskById.get(session.taskId) ?? null : null;
                 const editKey = `recent:${sessionKey(session)}`;
                 const isEditing = editingNoteKey === editKey;
+                const range = formatSessionRange(session.startedAt, session.endedAt);
                 return (
-                  <div key={`${session.startedAt}-${session.endedAt}-${idx}`} className="rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-sm">
-                    <div className="flex items-center justify-between">
-                      <div className="flex items-center text-zinc-300">
-                        <input
-                          type="checkbox"
-                          className="mr-3 h-4 w-4 cursor-pointer accent-rose-500"
-                          checked={selectedSessionKeys.has(sessionKey(session))}
-                          onChange={() => toggleSessionSelected(session)}
-                        />
-                        <span>{formatSessionStamp(session.startedAt)}</span>
-                        <span className="px-2 text-zinc-600">{"->"}</span>
-                        <span>{formatSessionStamp(session.endedAt)}</span>
-                        <span className="ml-3 inline-flex items-center gap-1 rounded-full border border-zinc-700 bg-zinc-900/70 px-2 py-0.5 text-xs font-medium text-zinc-300">
-                          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: task ? colorForTaskId(task.id) : "#71717a" }} />
-                          Task: {task ? task.name : "Unassigned"}
-                        </span>
+                  <div key={`${session.startedAt}-${session.endedAt}-${idx}`} className="rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2.5 text-sm">
+                    <div className="flex items-center gap-3">
+                      <input
+                        type="checkbox"
+                        aria-label="Select session"
+                        className="h-4 w-4 shrink-0 cursor-pointer accent-rose-500"
+                        checked={selectedSessionKeys.has(sessionKey(session))}
+                        onChange={() => toggleSessionSelected(session)}
+                      />
+                      <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2">
+                        <span className="text-xs text-zinc-500">{range.day}</span>
+                        <span className="whitespace-nowrap tabular-nums text-zinc-200">{range.times}</span>
                       </div>
-                      <div className="flex items-center gap-3">
-                        <span className="font-mono text-zinc-400">{formatSessionDuration(session)}</span>
-                        <select
-                          className="rounded-md border border-zinc-700 bg-zinc-950 px-2 py-1 text-xs text-zinc-200"
-                          value={session.taskId ?? ""}
-                          onChange={(e) => void editSessionTask(session, e.target.value === "" ? null : e.target.value)}
-                        >
-                          <option value="">Unassigned</option>
-                          {state.tasks.map((task) => (
-                            <option key={task.id} value={task.id}>
-                              {task.name}
-                            </option>
-                          ))}
-                        </select>
-                        <Button
-                          className="px-2 py-1 text-xs"
-                          onClick={() => setEditingNoteKey(isEditing ? null : editKey)}
-                        >
-                          {session.note ? "Edit note" : "+ Note"}
-                        </Button>
-                        <Button
-                          className="border-rose-800 bg-rose-950/50 px-2 py-1 text-xs text-rose-300 hover:bg-rose-900/60"
-                          onClick={() => void removeSession(session)}
-                        >
+                      <span className="shrink-0 font-mono text-xs tabular-nums text-zinc-400">{formatSessionDuration(session)}</span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <RowAction active={isEditing} onClick={() => setEditingNoteKey(isEditing ? null : editKey)}>
+                          {session.note ? "Edit note" : "Add note"}
+                        </RowAction>
+                        <RowAction danger onClick={() => void removeSession(session)}>
                           Delete
-                        </Button>
+                        </RowAction>
                       </div>
                     </div>
                     <div className="ml-7 mt-2 flex flex-wrap items-center gap-1.5">
+                      <TaskSelectChip
+                        task={task}
+                        tasks={state.tasks}
+                        onChange={(taskId) => void editSessionTask(session, taskId)}
+                      />
                       {tagsFor(session).map((tag) => (
                         <TagChip key={tag.id} tag={tag} onRemove={() => toggleSessionTag(session, tag.id, false)} />
                       ))}
