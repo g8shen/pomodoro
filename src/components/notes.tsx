@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Button } from "./ui";
+import { SmallButton } from "./ui";
 import { MAX_NOTE_LENGTH } from "../lib/storage";
 
 export function NoteEditor({
@@ -39,21 +39,16 @@ export function NoteEditor({
             onCancel();
           }
         }}
-        placeholder="Write a note about this session…"
+        placeholder="Session note"
         className="w-full resize-y rounded-md border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm leading-relaxed text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-zinc-500"
       />
       <div className="flex items-center justify-between gap-2">
         <span className="font-mono text-[11px] text-zinc-600">⌘/Ctrl+Enter to save · Esc to cancel</span>
         <div className="flex gap-2">
-          <Button className="h-7 px-2 py-0 text-xs" onClick={onCancel}>
-            Cancel
-          </Button>
-          <Button
-            className="h-7 border-emerald-800 bg-emerald-950/50 px-2 py-0 text-xs text-emerald-300 hover:bg-emerald-900/60"
-            onClick={() => onSave(value)}
-          >
+          <SmallButton onClick={onCancel}>Cancel</SmallButton>
+          <SmallButton tone="primary" onClick={() => onSave(value)}>
             Save
-          </Button>
+          </SmallButton>
         </div>
       </div>
     </div>

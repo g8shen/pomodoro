@@ -1,10 +1,22 @@
-import type { PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask } from "../types";
+import type { BlockType, PlannedBlock, PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask, Repeat } from "../types";
 
 const STORAGE_KEY = "pomodoro-data";
 export const MAX_NOTE_LENGTH = 2000;
 export const MAX_TAG_NAME_LENGTH = 32;
 export const TAG_COLORS = ["#22d3ee", "#fb7185", "#a78bfa", "#fbbf24", "#34d399", "#60a5fa", "#f97316", "#f472b6"];
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+const REPEATS: Repeat[] = ["none", "daily", "weekdays", "weekly"];
+export const MAX_BLOCK_TITLE_LENGTH = 60;
+export const MAX_TASK_NAME_LENGTH = 80;
+export const MAX_ESTIMATE_MINUTES = 100 * 60;
+
+export const DEFAULT_BLOCK_TYPES: BlockType[] = [
+  { id: "focus", name: "Focus", color: "#34d399", countsAsFocus: true },
+  { id: "meeting", name: "Meeting", color: "#60a5fa", countsAsFocus: false },
+  { id: "lunch", name: "Lunch", color: "#fbbf24", countsAsFocus: false },
+  { id: "break", name: "Break", color: "#a78bfa", countsAsFocus: false }
+];
 
 export const EMPTY_STATE: PomodoroState = {
   targetPerDay: 8,
@@ -16,7 +28,11 @@ export const EMPTY_STATE: PomodoroState = {
   tags: [],
   activeTagIds: [],
   sessions: [],
-  draftNote: ""
+  draftNote: "",
+  blockTypes: DEFAULT_BLOCK_TYPES,
+  plannedBlocks: [],
+  calendarStartHour: 7,
+  calendarEndHour: 22
 };
 
 function normalizeNote(raw: unknown): string {
@@ -59,7 +75,26 @@ function normalizeTask(raw: unknown): PomodoroTask | null {
     return null;
   }
 
-  return { id: maybe.id, name, createdAt: createdAt.toISOString() };
+  const completedAt = typeof maybe.completedAt === "string" ? new Date(maybe.completedAt) : null;
+  const estimate = cleanEstimate(maybe.estimateMinutes);
+  return {
+    id: maybe.id,
+    name,
+    createdAt: createdAt.toISOString(),
+    ...(completedAt && !Number.isNaN(completedAt.getTime()) ? { completedAt: completedAt.toISOString() } : {}),
+    ...(Array.isArray(maybe.tagIds) ? { tagIds: maybe.tagIds as string[] } : {}),
+    ...(typeof maybe.dueDate === "string" && DAY_KEY.test(maybe.dueDate) ? { dueDate: maybe.dueDate } : {}),
+    ...(estimate ? { estimateMinutes: estimate } : {})
+  };
+}
+
+function cleanEstimate(raw: unknown): number | undefined {
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? Math.min(MAX_ESTIMATE_MINUTES, Math.round(raw)) : undefined;
+}
+
+function withTaskTagIds(task: PomodoroTask, tagIds: string[]): PomodoroTask {
+  const { tagIds: _previous, ...rest } = task;
+  return tagIds.length > 0 ? { ...rest, tagIds } : rest;
 }
 
 function normalizeTag(raw: unknown): PomodoroTag | null {
@@ -124,6 +159,64 @@ function normalizeSession(raw: unknown): PomodoroSession | null {
   };
 }
 
+function normalizeBlockType(raw: unknown): BlockType | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const maybe = raw as Partial<BlockType>;
+  const name = typeof maybe.name === "string" ? maybe.name.trim().slice(0, MAX_TAG_NAME_LENGTH) : "";
+  if (typeof maybe.id !== "string" || !name) {
+    return null;
+  }
+  return {
+    id: maybe.id,
+    name,
+    color: typeof maybe.color === "string" && HEX_COLOR.test(maybe.color) ? maybe.color.toLowerCase() : TAG_COLORS[0],
+    countsAsFocus: maybe.countsAsFocus === true
+  };
+}
+
+function isMinute(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 24 * 60;
+}
+
+function normalizeBlock(raw: unknown, typeIds: Set<string>, taskIds: Set<string>): PlannedBlock | null {
+  if (!raw || typeof raw !== "object") {
+    return null;
+  }
+  const maybe = raw as Partial<PlannedBlock>;
+  if (
+    typeof maybe.id !== "string" ||
+    typeof maybe.typeId !== "string" ||
+    !typeIds.has(maybe.typeId) ||
+    typeof maybe.date !== "string" ||
+    !DAY_KEY.test(maybe.date) ||
+    !isMinute(maybe.startMinute) ||
+    !isMinute(maybe.endMinute) ||
+    maybe.endMinute <= maybe.startMinute
+  ) {
+    return null;
+  }
+  const skipDates = Array.isArray(maybe.skipDates)
+    ? [...new Set(maybe.skipDates.filter((d): d is string => typeof d === "string" && DAY_KEY.test(d)))]
+    : [];
+  return {
+    id: maybe.id,
+    typeId: maybe.typeId,
+    title: typeof maybe.title === "string" ? maybe.title.trim().slice(0, MAX_BLOCK_TITLE_LENGTH) : "",
+    date: maybe.date,
+    startMinute: maybe.startMinute,
+    endMinute: maybe.endMinute,
+    repeat: REPEATS.includes(maybe.repeat as Repeat) ? (maybe.repeat as Repeat) : "none",
+    ...(skipDates.length > 0 ? { skipDates } : {}),
+    ...(typeof maybe.taskId === "string" && taskIds.has(maybe.taskId) ? { taskId: maybe.taskId } : {})
+  };
+}
+
+function clampHour(value: unknown, fallback: number): number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 24 ? value : fallback;
+}
+
 function clampMinutes(value: unknown, fallback: number): number {
   const numeric = Number(value);
   if (!Number.isFinite(numeric) || numeric <= 0 || numeric > 180) {
@@ -139,13 +232,13 @@ function byTime(a: string, b: string): number {
 export function normalizeState(raw: unknown): PomodoroState {
   const maybe = (raw && typeof raw === "object" ? raw : {}) as Partial<PomodoroState>;
 
-  const tasks = Array.isArray(maybe.tasks)
+  const rawTasks = Array.isArray(maybe.tasks)
     ? maybe.tasks
         .map((task) => normalizeTask(task))
         .filter((task): task is PomodoroTask => task !== null)
         .sort((a, b) => byTime(a.createdAt, b.createdAt))
     : [];
-  const taskIds = new Set(tasks.map((task) => task.id));
+  const taskIds = new Set(rawTasks.map((task) => task.id));
 
   const seenTagIds = new Set<string>();
   const tags = Array.isArray(maybe.tags)
@@ -161,6 +254,7 @@ export function normalizeState(raw: unknown): PomodoroState {
         .sort((a, b) => byTime(a.createdAt, b.createdAt))
     : [];
   const tagIds = new Set(tags.map((tag) => tag.id));
+  const tasks = rawTasks.map((task) => withTaskTagIds(task, normalizeTagIds(task.tagIds, tagIds)));
 
   const sessions = Array.isArray(maybe.sessions)
     ? maybe.sessions
@@ -175,6 +269,29 @@ export function normalizeState(raw: unknown): PomodoroState {
         .sort((a, b) => byTime(a.endedAt, b.endedAt))
     : [];
 
+  const seenTypeIds = new Set<string>();
+  const blockTypes = Array.isArray(maybe.blockTypes)
+    ? maybe.blockTypes
+        .map((type) => normalizeBlockType(type))
+        .filter((type): type is BlockType => {
+          if (type === null || seenTypeIds.has(type.id)) {
+            return false;
+          }
+          seenTypeIds.add(type.id);
+          return true;
+        })
+    : DEFAULT_BLOCK_TYPES.map((type) => ({ ...type }));
+  const typeIds = new Set(blockTypes.map((type) => type.id));
+  const plannedBlocks = Array.isArray(maybe.plannedBlocks)
+    ? maybe.plannedBlocks.map((block) => normalizeBlock(block, typeIds, taskIds)).filter((block): block is PlannedBlock => block !== null)
+    : [];
+  let calendarStartHour = clampHour(maybe.calendarStartHour, EMPTY_STATE.calendarStartHour);
+  let calendarEndHour = clampHour(maybe.calendarEndHour, EMPTY_STATE.calendarEndHour);
+  if (calendarEndHour <= calendarStartHour) {
+    calendarStartHour = EMPTY_STATE.calendarStartHour;
+    calendarEndHour = EMPTY_STATE.calendarEndHour;
+  }
+
   return {
     targetPerDay:
       typeof maybe.targetPerDay === "number" && maybe.targetPerDay >= 1
@@ -188,16 +305,20 @@ export function normalizeState(raw: unknown): PomodoroState {
     tags,
     activeTagIds: normalizeTagIds(maybe.activeTagIds, tagIds),
     sessions,
-    draftNote: typeof maybe.draftNote === "string" ? maybe.draftNote.slice(0, MAX_NOTE_LENGTH) : ""
+    draftNote: typeof maybe.draftNote === "string" ? maybe.draftNote.slice(0, MAX_NOTE_LENGTH) : "",
+    blockTypes,
+    plannedBlocks,
+    calendarStartHour,
+    calendarEndHour
   };
 }
 
 function load(): PomodoroState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    return raw ? normalizeState(JSON.parse(raw)) : { ...EMPTY_STATE };
+    return normalizeState(raw ? JSON.parse(raw) : {});
   } catch {
-    return { ...EMPTY_STATE };
+    return normalizeState({});
   }
 }
 
@@ -293,20 +414,118 @@ export async function updateAutoSwitch(autoSwitch: boolean): Promise<PomodoroSta
   });
 }
 
-export async function addTask(name: string): Promise<PomodoroState> {
-  const trimmed = name.trim();
+export type TaskDetails = { tagIds?: string[]; dueDate?: string | null; estimateMinutes?: number | null };
+
+function cleanTaskName(name: string): string {
+  const trimmed = name.trim().replace(/\s+/g, " ").slice(0, MAX_TASK_NAME_LENGTH);
   if (!trimmed) {
     throw new Error("Task name is required.");
   }
+  return trimmed;
+}
+
+/** Apply tag/due/estimate fields; `null` clears a field, `undefined` leaves it. */
+function applyTaskDetails(data: PomodoroState, task: PomodoroTask, details: TaskDetails): PomodoroTask {
+  let next = { ...task };
+  if (details.tagIds !== undefined) {
+    next = withTaskTagIds(next, normalizeTagIds(details.tagIds, new Set(data.tags.map((tag) => tag.id))));
+  }
+  if (details.dueDate !== undefined) {
+    if (details.dueDate !== null && details.dueDate !== "" && !DAY_KEY.test(details.dueDate)) {
+      throw new Error("Due date must be a valid day.");
+    }
+    delete next.dueDate;
+    if (details.dueDate) {
+      next.dueDate = details.dueDate;
+    }
+  }
+  if (details.estimateMinutes !== undefined) {
+    delete next.estimateMinutes;
+    const estimate = cleanEstimate(details.estimateMinutes);
+    if (estimate) {
+      next.estimateMinutes = estimate;
+    }
+  }
+  return next;
+}
+
+export async function addTask(name: string, details: TaskDetails = {}): Promise<PomodoroState> {
+  const cleaned = cleanTaskName(name);
   return update((data) => {
-    const task: PomodoroTask = {
-      id: makeId(),
-      name: trimmed.slice(0, 80),
-      createdAt: new Date().toISOString()
-    };
+    const task = applyTaskDetails(data, { id: makeId(), name: cleaned, createdAt: new Date().toISOString() }, details);
     data.tasks.push(task);
     if (!data.activeTaskId) {
       data.activeTaskId = task.id;
+    }
+  });
+}
+
+export async function updateTask(taskId: string, patch: TaskDetails & { name?: string }): Promise<PomodoroState> {
+  const name = patch.name === undefined ? undefined : cleanTaskName(patch.name);
+  return update((data) => {
+    const index = data.tasks.findIndex((task) => task.id === taskId);
+    if (index === -1) {
+      throw new Error("Task not found.");
+    }
+    const next = applyTaskDetails(data, data.tasks[index], patch);
+    if (name !== undefined) {
+      next.name = name;
+    }
+    data.tasks[index] = next;
+  });
+}
+
+/** Check a task off (it stops being the active task) or reopen it. */
+export async function setTaskDone(taskId: string, done: boolean): Promise<PomodoroState> {
+  return update((data) => {
+    const task = data.tasks.find((existing) => existing.id === taskId);
+    if (!task) {
+      throw new Error("Task not found.");
+    }
+    if (done) {
+      task.completedAt = new Date().toISOString();
+      if (data.activeTaskId === taskId) {
+        data.activeTaskId = null;
+      }
+    } else {
+      delete task.completedAt;
+    }
+  });
+}
+
+/**
+ * For tasks that were really a class/project: make a tag with the task's name, put it on every
+ * session recorded against the task, then delete the task.
+ */
+export async function convertTaskToTag(taskId: string): Promise<PomodoroState> {
+  return update((data) => {
+    const task = data.tasks.find((existing) => existing.id === taskId);
+    if (!task) {
+      throw new Error("Task not found.");
+    }
+    const tagName = task.name.slice(0, MAX_TAG_NAME_LENGTH);
+    let tag = data.tags.find((existing) => existing.name.toLowerCase() === tagName.toLowerCase());
+    if (!tag) {
+      tag = { id: makeId(), name: tagName, color: nextTagColor(data.tags), createdAt: new Date().toISOString() };
+      data.tags.push(tag);
+    }
+    const tagId = tag.id;
+    data.sessions = data.sessions.map((session) =>
+      session.taskId === taskId
+        ? withTagIds({ ...session, taskId: null }, [...new Set([...(session.tagIds ?? []), ...(task.tagIds ?? []), tagId])])
+        : session
+    );
+    data.tasks = data.tasks.filter((existing) => existing.id !== taskId);
+    data.plannedBlocks = data.plannedBlocks.map((block) => {
+      if (block.taskId !== taskId) {
+        return block;
+      }
+      const { taskId: _dropped, ...rest } = block;
+      return { ...rest, title: rest.title || task.name };
+    });
+    if (data.activeTaskId === taskId) {
+      data.activeTaskId = null;
+      data.activeTagIds = [...new Set([...data.activeTagIds, tagId])];
     }
   });
 }
@@ -327,6 +546,13 @@ export async function removeTask(taskId: string): Promise<PomodoroState> {
       data.activeTaskId = null;
     }
     data.sessions = data.sessions.map((session) => (session.taskId === taskId ? { ...session, taskId: null } : session));
+    data.plannedBlocks = data.plannedBlocks.map((block) => {
+      if (block.taskId !== taskId) {
+        return block;
+      }
+      const { taskId: _dropped, ...rest } = block;
+      return rest;
+    });
   });
 }
 
@@ -343,8 +569,10 @@ export async function addSession(
   const normalizedNote = normalizeNote(note);
 
   return update((data) => {
-    const normalizedTaskId = taskId && data.tasks.some((task) => task.id === taskId) ? taskId : null;
-    const normalizedTagIds = normalizeTagIds(tagIds, new Set(data.tags.map((tag) => tag.id)));
+    const task = taskId ? data.tasks.find((existing) => existing.id === taskId) : undefined;
+    const normalizedTaskId = task ? task.id : null;
+    // A session picks up its task's tags (e.g. the class) on top of the tags chosen for the session.
+    const normalizedTagIds = normalizeTagIds([...tagIds, ...(task?.tagIds ?? [])], new Set(data.tags.map((tag) => tag.id)));
     const key = `${startedIso}|${endedIso}|${normalizedTaskId ?? "none"}`;
     if (data.sessions.some((s) => `${s.startedAt}|${s.endedAt}|${s.taskId ?? "none"}` === key)) {
       return;
@@ -377,16 +605,25 @@ export async function deleteSessions(sessions: Array<{ startedAt: string; endedA
   });
 }
 
-export async function updateSessionTask(startedAt: string, endedAt: string, taskId: string | null): Promise<PomodoroState> {
-  const startedIso = toIso(startedAt, "startedAt");
-  const endedIso = toIso(endedAt, "endedAt");
-
+/** Replace a session's task, tags and note in one write (used by the session editor). */
+export async function updateSession(
+  startedAt: string,
+  endedAt: string,
+  patch: { taskId: string | null; tagIds: string[]; note: string }
+): Promise<PomodoroState> {
+  const note = normalizeNote(patch.note);
   return update((data) => {
-    const session = data.sessions.find((s) => s.startedAt === startedIso && s.endedAt === endedIso);
-    if (!session) {
-      throw new Error("Session not found.");
-    }
-    session.taskId = taskId && data.tasks.some((task) => task.id === taskId) ? taskId : null;
+    const session = findSession(data, startedAt, endedAt);
+    const index = data.sessions.indexOf(session);
+    const { note: _previous, ...rest } = session;
+    data.sessions[index] = withTagIds(
+      {
+        ...rest,
+        taskId: patch.taskId && data.tasks.some((task) => task.id === patch.taskId) ? patch.taskId : null,
+        ...(note ? { note } : {})
+      },
+      normalizeTagIds(patch.tagIds, new Set(data.tags.map((tag) => tag.id)))
+    );
   });
 }
 
@@ -450,6 +687,9 @@ export async function removeTag(tagId: string): Promise<PomodoroState> {
     data.sessions = data.sessions.map((session) =>
       session.tagIds?.includes(tagId) ? withTagIds(session, session.tagIds.filter((id) => id !== tagId)) : session
     );
+    data.tasks = data.tasks.map((task) =>
+      task.tagIds?.includes(tagId) ? withTaskTagIds(task, task.tagIds.filter((id) => id !== tagId)) : task
+    );
   });
 }
 
@@ -462,20 +702,134 @@ export async function setActiveTag(tagId: string, on: boolean): Promise<Pomodoro
   });
 }
 
-export async function setSessionTag(startedAt: string, endedAt: string, tagId: string, on: boolean): Promise<PomodoroState> {
-  return update((data) => {
-    if (on && !data.tags.some((tag) => tag.id === tagId)) {
-      throw new Error("Tag not found.");
-    }
-    const session = findSession(data, startedAt, endedAt);
-    const index = data.sessions.indexOf(session);
-    data.sessions[index] = withTagIds(session, toggleId(session.tagIds ?? [], tagId, on));
-  });
-}
-
 export async function updateDraftNote(note: string): Promise<PomodoroState> {
   return update((data) => {
     data.draftNote = note.slice(0, MAX_NOTE_LENGTH);
+  });
+}
+
+export async function updateCalendarHours(startHour: number, endHour: number): Promise<PomodoroState> {
+  if (!Number.isInteger(startHour) || !Number.isInteger(endHour) || startHour < 0 || endHour > 24 || endHour <= startHour) {
+    throw new Error("Calendar hours must be whole hours with the end after the start.");
+  }
+  return update((data) => {
+    data.calendarStartHour = startHour;
+    data.calendarEndHour = endHour;
+  });
+}
+
+export type BlockInput = Omit<PlannedBlock, "id" | "skipDates"> & { id?: string };
+
+export async function saveBlock(input: BlockInput): Promise<PomodoroState> {
+  const title = input.title.trim().slice(0, MAX_BLOCK_TITLE_LENGTH);
+  if (!DAY_KEY.test(input.date)) {
+    throw new Error("Pick a valid day.");
+  }
+  if (!isMinute(input.startMinute) || !isMinute(input.endMinute) || input.endMinute <= input.startMinute) {
+    throw new Error("The block must end after it starts (on the same day).");
+  }
+  if (!REPEATS.includes(input.repeat)) {
+    throw new Error("Unknown repeat option.");
+  }
+  return update((data) => {
+    if (!data.blockTypes.some((type) => type.id === input.typeId)) {
+      throw new Error("Pick a block type.");
+    }
+    const fields = {
+      typeId: input.typeId,
+      title,
+      date: input.date,
+      startMinute: input.startMinute,
+      endMinute: input.endMinute,
+      repeat: input.repeat
+    };
+    const taskId = input.taskId && data.tasks.some((task) => task.id === input.taskId) ? input.taskId : undefined;
+    const existing = input.id ? data.plannedBlocks.find((block) => block.id === input.id) : undefined;
+    if (input.id && !existing) {
+      throw new Error("Block not found.");
+    }
+    if (existing) {
+      // Skipped days only make sense for the same repeating series.
+      const keepSkips = existing.repeat !== "none" && input.repeat !== "none" && existing.skipDates;
+      Object.assign(existing, fields);
+      if (!keepSkips) {
+        delete existing.skipDates;
+      }
+      delete existing.taskId;
+      if (taskId) {
+        existing.taskId = taskId;
+      }
+    } else {
+      data.plannedBlocks.push({ id: makeId(), ...fields, ...(taskId ? { taskId } : {}) });
+    }
+  });
+}
+
+export async function deleteBlock(blockId: string): Promise<PomodoroState> {
+  return update((data) => {
+    data.plannedBlocks = data.plannedBlocks.filter((block) => block.id !== blockId);
+  });
+}
+
+/** Remove one day from a repeating block without touching the rest of the series. */
+export async function skipBlockOccurrence(blockId: string, day: string): Promise<PomodoroState> {
+  return update((data) => {
+    const block = data.plannedBlocks.find((existing) => existing.id === blockId);
+    if (!block) {
+      throw new Error("Block not found.");
+    }
+    block.skipDates = [...new Set([...(block.skipDates ?? []), day])];
+  });
+}
+
+export async function createBlockType(name: string): Promise<PomodoroState> {
+  const cleaned = cleanTagName(name);
+  return update((data) => {
+    if (data.blockTypes.some((type) => type.name.toLowerCase() === cleaned.toLowerCase())) {
+      throw new Error(`A block type named "${cleaned}" already exists.`);
+    }
+    const used = new Set(data.blockTypes.map((type) => type.color));
+    const color = TAG_COLORS.find((c) => !used.has(c)) ?? TAG_COLORS[data.blockTypes.length % TAG_COLORS.length];
+    data.blockTypes.push({ id: makeId(), name: cleaned, color, countsAsFocus: false });
+  });
+}
+
+export async function updateBlockType(
+  typeId: string,
+  patch: { name?: string; color?: string; countsAsFocus?: boolean }
+): Promise<PomodoroState> {
+  const name = patch.name === undefined ? undefined : cleanTagName(patch.name);
+  if (patch.color !== undefined && !HEX_COLOR.test(patch.color)) {
+    throw new Error("Color must be a hex color.");
+  }
+  return update((data) => {
+    const type = data.blockTypes.find((existing) => existing.id === typeId);
+    if (!type) {
+      throw new Error("Block type not found.");
+    }
+    if (name !== undefined) {
+      if (data.blockTypes.some((other) => other.id !== typeId && other.name.toLowerCase() === name.toLowerCase())) {
+        throw new Error(`A block type named "${name}" already exists.`);
+      }
+      type.name = name;
+    }
+    if (patch.color !== undefined) {
+      type.color = patch.color.toLowerCase();
+    }
+    if (patch.countsAsFocus !== undefined) {
+      type.countsAsFocus = patch.countsAsFocus;
+    }
+  });
+}
+
+/** Deleting a type also deletes the planned blocks that use it. */
+export async function removeBlockType(typeId: string): Promise<PomodoroState> {
+  return update((data) => {
+    if (data.blockTypes.length <= 1) {
+      throw new Error("Keep at least one block type.");
+    }
+    data.blockTypes = data.blockTypes.filter((type) => type.id !== typeId);
+    data.plannedBlocks = data.plannedBlocks.filter((block) => block.typeId !== typeId);
   });
 }
 

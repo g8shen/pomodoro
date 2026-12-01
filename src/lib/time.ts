@@ -1,6 +1,6 @@
 import type { PomodoroSession } from "../types";
 
-function localDayKey(value: Date | string): string {
+export function localDayKey(value: Date | string): string {
   const date = value instanceof Date ? value : new Date(value);
   const year = date.getFullYear();
   const month = (date.getMonth() + 1).toString().padStart(2, "0");

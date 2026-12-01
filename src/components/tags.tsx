@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button, Input } from "./ui";
+import { Button, Input, SmallButton } from "./ui";
 import { MAX_TAG_NAME_LENGTH, TAG_COLORS } from "../lib/storage";
 import type { PomodoroTag } from "../types";
 
@@ -132,7 +132,7 @@ export function TagPicker({
                 onSetTag(selectedIds[selectedIds.length - 1], false);
               }
             }}
-            placeholder={tags.length > 0 ? "Find or create a tag…" : "Name your first tag…"}
+            placeholder={tags.length > 0 ? "Search or create" : "Create a tag"}
             role="combobox"
             aria-expanded
             aria-autocomplete="list"
@@ -178,7 +178,7 @@ export function TagPicker({
             ) : null}
             {optionCount === 0 ? (
               <li className="px-2 py-1.5 text-xs text-zinc-600">
-                {tags.length === 0 ? "Type a name, e.g. study or assignment" : "No matching tags"}
+                {tags.length === 0 ? "Type a name to create a tag" : "No matching tags"}
               </li>
             ) : null}
           </ul>
@@ -261,7 +261,7 @@ export function TagManager({
               void create();
             }
           }}
-          placeholder="New tag, e.g. assignment, study, reading"
+          placeholder="New tag"
         />
         <Button className="h-10 px-4 text-sm" onClick={() => void create()}>
           Add Tag
@@ -269,7 +269,7 @@ export function TagManager({
       </div>
       {error ? <p className="text-sm text-rose-400">{error}</p> : null}
       {tags.length === 0 ? (
-        <p className="text-sm text-zinc-500">No tags yet. Tags label what kind of work a session was, across tasks.</p>
+        <p className="text-sm text-zinc-500">No tags yet.</p>
       ) : (
         <div className="space-y-2">
           {tags.map((tag) => {
@@ -318,27 +318,17 @@ export function TagManager({
                     </span>
                     {renaming ? (
                       <>
-                        <Button className="h-8 px-2 py-1 text-xs" onClick={() => setRenamingId(null)}>
-                          Cancel
-                        </Button>
-                        <Button
-                          className="h-8 border-emerald-800 bg-emerald-950/50 px-2 py-1 text-xs text-emerald-300 hover:bg-emerald-900/60"
-                          onClick={() => void saveRename(tag)}
-                        >
+                        <SmallButton onClick={() => setRenamingId(null)}>Cancel</SmallButton>
+                        <SmallButton tone="primary" onClick={() => void saveRename(tag)}>
                           Save
-                        </Button>
+                        </SmallButton>
                       </>
                     ) : (
                       <>
-                        <Button className="h-8 px-2 py-1 text-xs" onClick={() => startRename(tag)}>
-                          Rename
-                        </Button>
-                        <Button
-                          className="h-8 border-rose-800 bg-rose-950/50 px-2 py-1 text-xs text-rose-300 hover:bg-rose-900/60"
-                          onClick={() => onDelete(tag)}
-                        >
+                        <SmallButton onClick={() => startRename(tag)}>Rename</SmallButton>
+                        <SmallButton tone="danger" onClick={() => onDelete(tag)}>
                           Delete
-                        </Button>
+                        </SmallButton>
                       </>
                     )}
                   </div>

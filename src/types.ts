@@ -1,9 +1,18 @@
 export type Mode = "focus" | "rest";
 
+/** A to-do. Tags usually say which class/project it belongs to. */
 export interface PomodoroTask {
   id: string;
   name: string;
   createdAt: string;
+  /** Set when the task is checked off. */
+  completedAt?: string;
+  /** Inherited by every focus session run on this task. */
+  tagIds?: string[];
+  /** Local day (YYYY-MM-DD). */
+  dueDate?: string;
+  /** How much focus time the task should take. */
+  estimateMinutes?: number;
 }
 
 export interface PomodoroTag {
@@ -22,6 +31,33 @@ export interface PomodoroSession {
   tagIds?: string[];
 }
 
+/** A user-defined kind of calendar block, e.g. Focus, Meeting, Lunch. */
+export interface BlockType {
+  id: string;
+  name: string;
+  color: string;
+  /** Planned time of this type counts toward "planned focus" when computing % focused. */
+  countsAsFocus: boolean;
+}
+
+export type Repeat = "none" | "daily" | "weekdays" | "weekly";
+
+/** A planned block on the calendar. Times are local minutes from midnight so repeats keep their wall-clock time. */
+export interface PlannedBlock {
+  id: string;
+  typeId: string;
+  title: string;
+  /** Local day (YYYY-MM-DD) of the block, or the first day of a repeating series. */
+  date: string;
+  startMinute: number;
+  endMinute: number;
+  repeat: Repeat;
+  /** Days (YYYY-MM-DD) removed from a repeating series. */
+  skipDates?: string[];
+  /** Task this time is reserved for. */
+  taskId?: string;
+}
+
 export interface PomodoroState {
   targetPerDay: number;
   focusMinutes: number;
@@ -33,4 +69,8 @@ export interface PomodoroState {
   activeTagIds: string[];
   sessions: PomodoroSession[];
   draftNote: string;
+  blockTypes: BlockType[];
+  plannedBlocks: PlannedBlock[];
+  calendarStartHour: number;
+  calendarEndHour: number;
 }
