@@ -11,6 +11,8 @@ export interface PomodoroTask {
   tagIds?: string[];
   /** Local day (YYYY-MM-DD). */
   dueDate?: string;
+  /** Local time of day (HH:MM) on dueDate; without it the task is due at the end of that day. */
+  dueTime?: string;
   /** How much focus time the task should take. */
   estimateMinutes?: number;
 }

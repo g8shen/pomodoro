@@ -6,11 +6,13 @@ import {
   DAY_MINUTES,
   addDays,
   focusedMinutesOn,
+  formatMinuteOfDay,
   occurrencesOn,
   percent,
   plannedFocusMinutes,
   startOfDay,
   startOfWeek,
+  timeInputToMinute,
   type Occurrence
 } from "../lib/plan";
 import type { BlockType, PlannedBlock, PomodoroSession, PomodoroTask } from "../types";
@@ -397,7 +399,9 @@ export function CalendarView({
                   </div>
                   <div
                     className={`truncate text-[10px] ${due.length > 0 ? "text-amber-400" : "invisible"}`}
-                    title={due.map((task) => `Due: ${task.name}`).join("\n")}
+                    title={due
+                      .map((task) => `Due${task.dueTime ? ` ${formatMinuteOfDay(timeInputToMinute(task.dueTime) ?? 0)}` : ""}: ${task.name}`)
+                      .join("\n")}
                   >
                     {due.length > 0 ? (isWeek ? `${due.length} due` : `Due: ${due.map((task) => task.name).join(", ")}`) : "\u00a0"}
                   </div>

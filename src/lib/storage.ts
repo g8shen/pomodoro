@@ -6,6 +6,7 @@ export const MAX_TAG_NAME_LENGTH = 32;
 export const TAG_COLORS = ["#22d3ee", "#fb7185", "#a78bfa", "#fbbf24", "#34d399", "#60a5fa", "#f97316", "#f472b6"];
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+const TIME_OF_DAY = /^([01]\d|2[0-3]):[0-5]\d$/;
 const REPEATS: Repeat[] = ["none", "daily", "weekdays", "weekly"];
 export const MAX_BLOCK_TITLE_LENGTH = 60;
 export const MAX_TASK_NAME_LENGTH = 80;
@@ -84,6 +85,9 @@ function normalizeTask(raw: unknown): PomodoroTask | null {
     ...(completedAt && !Number.isNaN(completedAt.getTime()) ? { completedAt: completedAt.toISOString() } : {}),
     ...(Array.isArray(maybe.tagIds) ? { tagIds: maybe.tagIds as string[] } : {}),
     ...(typeof maybe.dueDate === "string" && DAY_KEY.test(maybe.dueDate) ? { dueDate: maybe.dueDate } : {}),
+    ...(typeof maybe.dueDate === "string" && DAY_KEY.test(maybe.dueDate) && typeof maybe.dueTime === "string" && TIME_OF_DAY.test(maybe.dueTime)
+      ? { dueTime: maybe.dueTime }
+      : {}),
     ...(estimate ? { estimateMinutes: estimate } : {})
   };
 }
@@ -382,13 +386,24 @@ function toIso(value: string, label: string): string {
   return date.toISOString();
 }
 
+export const MIN_DURATION_MINUTES = 1;
+export const MAX_DURATION_MINUTES = 180;
+export const TARGET_ERROR = "Daily target must be a whole number from 1 to 100.";
+
+/** Shared by the settings form, the click-to-edit timer and storage so every path reports the same message. */
+export function durationError(label: "Focus" | "Rest", minutes: number): string | null {
+  return Number.isFinite(minutes) && minutes >= MIN_DURATION_MINUTES && minutes <= MAX_DURATION_MINUTES
+    ? null
+    : `${label} length must be from ${MIN_DURATION_MINUTES} to ${MAX_DURATION_MINUTES} minutes.`;
+}
+
 export async function readState(): Promise<PomodoroState> {
   return load();
 }
 
 export async function updateTarget(targetPerDay: number): Promise<PomodoroState> {
   if (!Number.isInteger(targetPerDay) || targetPerDay < 1 || targetPerDay > 100) {
-    throw new Error("targetPerDay must be an integer between 1 and 100.");
+    throw new Error(TARGET_ERROR);
   }
   return update((data) => {
     data.targetPerDay = targetPerDay;
@@ -396,11 +411,9 @@ export async function updateTarget(targetPerDay: number): Promise<PomodoroState>
 }
 
 export async function updateDurations(focusMinutes: number, restMinutes: number): Promise<PomodoroState> {
-  if (!Number.isFinite(focusMinutes) || focusMinutes <= 0 || focusMinutes > 180) {
-    throw new Error("focusMinutes must be a number between 0 and 180.");
-  }
-  if (!Number.isFinite(restMinutes) || restMinutes <= 0 || restMinutes > 180) {
-    throw new Error("restMinutes must be a number between 0 and 180.");
+  const error = durationError("Focus", focusMinutes) ?? durationError("Rest", restMinutes);
+  if (error) {
+    throw new Error(error);
   }
   return update((data) => {
     data.focusMinutes = Math.round(focusMinutes * 1000) / 1000;
@@ -414,7 +427,13 @@ export async function updateAutoSwitch(autoSwitch: boolean): Promise<PomodoroSta
   });
 }
 
-export type TaskDetails = { tagIds?: string[]; dueDate?: string | null; estimateMinutes?: number | null };
+export type TaskDetails = {
+  tagIds?: string[];
+  dueDate?: string | null;
+  /** HH:MM; only kept when the task has a due date. */
+  dueTime?: string | null;
+  estimateMinutes?: number | null;
+};
 
 function cleanTaskName(name: string): string {
   const trimmed = name.trim().replace(/\s+/g, " ").slice(0, MAX_TASK_NAME_LENGTH);
@@ -438,6 +457,18 @@ function applyTaskDetails(data: PomodoroState, task: PomodoroTask, details: Task
     if (details.dueDate) {
       next.dueDate = details.dueDate;
     }
+  }
+  if (details.dueTime !== undefined) {
+    if (details.dueTime !== null && details.dueTime !== "" && !TIME_OF_DAY.test(details.dueTime)) {
+      throw new Error("Due time must be a valid time.");
+    }
+    delete next.dueTime;
+    if (details.dueTime) {
+      next.dueTime = details.dueTime;
+    }
+  }
+  if (!next.dueDate) {
+    delete next.dueTime;
   }
   if (details.estimateMinutes !== undefined) {
     delete next.estimateMinutes;

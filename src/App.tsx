@@ -15,7 +15,8 @@ import {
   plannedFocusMinutes,
   scheduledMinutesByTask,
   spentMinutesByTask,
-  startOfDay
+  startOfDay,
+  isTaskDueNow
 } from "./lib/plan";
 import {
   EMPTY_STATE,
@@ -49,6 +50,11 @@ import {
   updateTag,
   updateTarget,
   updateTask,
+  durationError,
+  MAX_DURATION_MINUTES,
+  MAX_TASK_NAME_LENGTH,
+  MIN_DURATION_MINUTES,
+  TARGET_ERROR,
   type BlockInput,
   type TaskDetails
 } from "./lib/storage";
@@ -139,6 +145,8 @@ export default function App() {
   const [editingNoteKey, setEditingNoteKey] = useState<string | null>(null);
   const [expandedSummaryRows, setExpandedSummaryRows] = useState<Set<string>>(() => new Set());
   const [durationDraft, setDurationDraft] = useState<string | null>(null);
+  /** Inline "new task" field on the Focus tab; null while closed. */
+  const [newTaskDraft, setNewTaskDraft] = useState<string | null>(null);
   const [tab, setTab] = useState<Tab>(tabFromHash);
 
   const completingRef = useRef(false);
@@ -298,7 +306,10 @@ export default function App() {
     [state.plannedBlocks, state.blockTypes, state.sessions]
   );
   const tagById = useMemo(() => new Map(state.tags.map((tag) => [tag.id, tag])), [state.tags]);
-  const activeTags = state.activeTagIds.map((id) => tagById.get(id)).filter((tag): tag is PomodoroTag => !!tag);
+  // The active task's own tags first, then any extra per-session tags; edits go to the task (see setFocusTag).
+  const focusTags = [...new Set([...(activeTask?.tagIds ?? []), ...state.activeTagIds])]
+    .map((id) => tagById.get(id))
+    .filter((tag): tag is PomodoroTag => !!tag);
   const tagUsage = useMemo(() => {
     const counts = new Map<string, number>();
     for (const session of state.sessions) {
@@ -469,12 +480,9 @@ export default function App() {
    */
   async function applyDurations(focusMinutes: number, restMinutes: number): Promise<boolean> {
     setError(null);
-    if (!Number.isFinite(focusMinutes) || focusMinutes <= 0 || focusMinutes > 180) {
-      setError("Focus duration must be a number between 0 and 180.");
-      return false;
-    }
-    if (!Number.isFinite(restMinutes) || restMinutes <= 0 || restMinutes > 180) {
-      setError("Rest duration must be a number between 0 and 180.");
+    const invalid = durationError("Focus", focusMinutes) ?? durationError("Rest", restMinutes);
+    if (invalid) {
+      setError(invalid);
       return false;
     }
 
@@ -520,7 +528,7 @@ export default function App() {
     if (durationDraft === null) {
       return;
     }
-    const minutes = Number(durationDraft);
+    const minutes = durationDraft.trim() === "" ? NaN : Number(durationDraft);
     const ok = await applyDurations(
       mode === "focus" ? minutes : state.focusMinutes,
       mode === "rest" ? minutes : state.restMinutes
@@ -535,7 +543,7 @@ export default function App() {
     const parsed = Number(targetInput);
 
     if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) {
-      setError("Target must be an integer between 1 and 100.");
+      setError(TARGET_ERROR);
       return;
     }
 
@@ -548,7 +556,8 @@ export default function App() {
   }
 
   function saveDurations() {
-    void applyDurations(Number(focusInput), Number(restInput));
+    const parse = (value: string) => (value.trim() === "" ? NaN : Number(value));
+    void applyDurations(parse(focusInput), parse(restInput));
   }
 
   /** Run a task-list action; errors show in the Tasks card. */
@@ -595,6 +604,25 @@ export default function App() {
       endMinute: slot.startMinute + duration,
       repeat: "none"
     });
+  }
+
+  /** Create a task from the Focus tab and make it the current one. */
+  async function createFocusTask() {
+    const name = newTaskDraft?.trim();
+    if (!name) {
+      setNewTaskDraft(null);
+      return;
+    }
+    setError(null);
+    try {
+      const known = new Set(state.tasks.map((task) => task.id));
+      const added = await addTask(name);
+      const created = added.tasks.find((task) => !known.has(task.id));
+      setState(created ? await setActiveTask(created.id) : added);
+      setNewTaskDraft(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add task.");
+    }
   }
 
   async function selectActiveTask(taskId: string | null) {
@@ -690,14 +718,33 @@ export default function App() {
     }
   }
 
+  /**
+   * Tags on the Focus tab. With a task active they belong to the task itself (so the Tasks tab and every
+   * later session see the change); with no task they're per-session tags.
+   */
+  async function setFocusTag(tagId: string, on: boolean): Promise<PomodoroState> {
+    const task = state.activeTaskId ? state.tasks.find((t) => t.id === state.activeTaskId) : undefined;
+    if (!task) {
+      return setActiveTag(tagId, on);
+    }
+    const current = task.tagIds ?? [];
+    let next = await updateTask(task.id, {
+      tagIds: on ? [...current.filter((id) => id !== tagId), tagId] : current.filter((id) => id !== tagId)
+    });
+    if (!on && next.activeTagIds.includes(tagId)) {
+      next = await setActiveTag(tagId, false);
+    }
+    return next;
+  }
+
   function toggleActiveTag(tagId: string, on: boolean) {
-    void commit(() => setActiveTag(tagId, on));
+    void commit(() => setFocusTag(tagId, on));
   }
 
   function createActiveTag(name: string) {
     void commit(async () => {
       const { tag } = await createTag(name);
-      return setActiveTag(tag.id, true);
+      return setFocusTag(tag.id, true);
     });
   }
 
@@ -786,8 +833,7 @@ export default function App() {
   const miniTimerTone = isRestMode
     ? "border-sky-800 bg-sky-950/40 text-sky-300 hover:bg-sky-900/40"
     : "border-zinc-700 bg-zinc-900 text-zinc-200 hover:bg-zinc-800";
-  const todayKey = localDayKey(new Date());
-  const dueNowCount = state.tasks.filter((task) => !task.completedAt && task.dueDate && task.dueDate <= todayKey).length;
+  const dueNowCount = state.tasks.filter((task) => isTaskDueNow(task, Date.now())).length;
 
   const plannerActions: PlannerActions = {
     createType: (name) => attempt(() => createBlockType(name)),
@@ -907,6 +953,7 @@ export default function App() {
             </button>
           ) : (
             <form
+              noValidate
               className="mx-auto flex flex-col items-center gap-2"
               onSubmit={(e) => {
                 e.preventDefault();
@@ -917,8 +964,8 @@ export default function App() {
                 <input
                   autoFocus
                   type="number"
-                  min={0.016}
-                  max={180}
+                  min={MIN_DURATION_MINUTES}
+                  max={MAX_DURATION_MINUTES}
                   step="any"
                   aria-label={`${isRestMode ? "Rest" : "Focus"} length in minutes`}
                   value={durationDraft}
@@ -959,47 +1006,79 @@ export default function App() {
 
           <div className="grid grid-cols-[3.25rem_1fr] items-center gap-x-3 gap-y-3 border-t border-zinc-800 pt-4">
             <span className="text-[11px] uppercase tracking-wide text-zinc-500">Task</span>
-            <Select
-              aria-label="Current task"
-              wrapperClassName="w-full sm:w-72"
-              value={state.activeTaskId ?? ""}
-              onChange={(e) => void selectActiveTask(e.target.value || null)}
-              leading={
-                <span
-                  className="h-2 w-2 rounded-full"
-                  style={{ backgroundColor: activeTask ? colorForTaskId(activeTask.id) : UNGROUPED_COLOR }}
+            <div className="flex min-w-0 items-center gap-2">
+            {newTaskDraft === null ? (
+              <>
+                <Select
+                  aria-label="Current task"
+                  wrapperClassName="min-w-0 flex-1 sm:w-72 sm:flex-none"
+                  value={state.activeTaskId ?? ""}
+                  onChange={(e) => void selectActiveTask(e.target.value || null)}
+                  leading={
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: activeTask ? colorForTaskId(activeTask.id) : UNGROUPED_COLOR }}
+                    />
+                  }
+                >
+                  <option value="">No task</option>
+                  {state.tasks
+                    .filter((task) => !task.completedAt || task.id === state.activeTaskId)
+                    .map((task) => (
+                      <option key={task.id} value={task.id}>
+                        {task.name}
+                      </option>
+                    ))}
+                </Select>
+                <button
+                  type="button"
+                  onClick={() => setNewTaskDraft("")}
+                  className="shrink-0 rounded-full border border-dashed border-zinc-700 px-2 py-0.5 text-[11px] leading-4 text-zinc-500 transition hover:border-zinc-500 hover:text-zinc-300"
+                >
+                  + new task
+                </button>
+              </>
+            ) : (
+              <form
+                className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void createFocusTask();
+                }}
+              >
+                <input
+                  autoFocus
+                  aria-label="New task name"
+                  placeholder="New task"
+                  maxLength={MAX_TASK_NAME_LENGTH}
+                  value={newTaskDraft}
+                  onChange={(e) => setNewTaskDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setNewTaskDraft(null);
+                    }
+                  }}
+                  className="h-7 min-w-0 flex-1 rounded-md border border-zinc-700 bg-zinc-950 px-2.5 text-xs text-zinc-200 outline-none placeholder:text-zinc-600 focus:border-zinc-500 sm:w-60 sm:flex-none"
                 />
-              }
-            >
-              <option value="">No task</option>
-              {state.tasks
-                .filter((task) => !task.completedAt || task.id === state.activeTaskId)
-                .map((task) => (
-                  <option key={task.id} value={task.id}>
-                    {task.name}
-                  </option>
-                ))}
-            </Select>
+                <SmallButton type="submit" tone="primary" disabled={!newTaskDraft.trim()}>
+                  Add
+                </SmallButton>
+                <SmallButton onClick={() => setNewTaskDraft(null)}>Cancel</SmallButton>
+              </form>
+            )}
+            </div>
             <span className="text-[11px] uppercase tracking-wide text-zinc-500">Tags</span>
             <div className="flex min-h-7 flex-wrap items-center gap-1.5">
-            {activeTags.map((tag) => (
+            {focusTags.map((tag) => (
               <TagChip key={tag.id} tag={tag} onRemove={() => toggleActiveTag(tag.id, false)} />
             ))}
-            {(activeTask?.tagIds ?? [])
-              .filter((id) => !state.activeTagIds.includes(id))
-              .map((id) => tagById.get(id))
-              .filter((tag): tag is PomodoroTag => !!tag)
-              .map((tag) => (
-                <span key={tag.id} title="From the current task" className="opacity-70">
-                  <TagChip tag={tag} />
-                </span>
-              ))}
             <TagPicker
               tags={state.tags}
-              selectedIds={state.activeTagIds}
+              selectedIds={focusTags.map((tag) => tag.id)}
               onSetTag={toggleActiveTag}
               onCreate={createActiveTag}
-              label={activeTags.length > 0 ? "tag" : "add tag"}
+              label={focusTags.length > 0 ? "tag" : "add tag"}
             />
           </div>
           </div>
@@ -1224,11 +1303,11 @@ export default function App() {
           <div className="grid grid-cols-1 gap-3 md:grid-cols-[1fr_1fr_auto] md:items-end">
             <div>
               <label className="mb-1 block text-sm text-zinc-400">Focus minutes</label>
-              <Input type="number" min={0.016} step={0.001} max={180} value={focusInput} onChange={(e) => setFocusInput(e.target.value)} />
+              <Input type="number" min={MIN_DURATION_MINUTES} max={MAX_DURATION_MINUTES} step="any" value={focusInput} onChange={(e) => setFocusInput(e.target.value)} />
             </div>
             <div>
               <label className="mb-1 block text-sm text-zinc-400">Rest minutes</label>
-              <Input type="number" min={0.016} step={0.001} max={180} value={restInput} onChange={(e) => setRestInput(e.target.value)} />
+              <Input type="number" min={MIN_DURATION_MINUTES} max={MAX_DURATION_MINUTES} step="any" value={restInput} onChange={(e) => setRestInput(e.target.value)} />
             </div>
             <Button onClick={saveDurations}>Save Durations</Button>
           </div>

@@ -1,4 +1,4 @@
-import type { BlockType, PlannedBlock, PomodoroSession, Repeat } from "../types";
+import type { BlockType, PlannedBlock, PomodoroSession, PomodoroTask, Repeat } from "../types";
 import { localDayKey } from "./time";
 
 export const MINUTE_MS = 60_000;
@@ -61,6 +61,30 @@ export function timeInputToMinute(value: string): number | null {
 
 export function formatMinuteOfDay(minute: number): string {
   return new Date(atMinute(startOfDay(Date.now()), minute)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+/** Default time offered when a due date is picked: the usual "due by midnight" deadline. */
+export const DEFAULT_DUE_TIME = "23:59";
+
+/** When a task is due: its date at dueTime, or the end of that day when no time is set. Null if undated. */
+export function taskDueMs(task: Pick<PomodoroTask, "dueDate" | "dueTime">): number | null {
+  if (!task.dueDate) {
+    return null;
+  }
+  const minute = task.dueTime ? timeInputToMinute(task.dueTime) : null;
+  const dayStart = dayKeyToMs(task.dueDate);
+  return minute === null ? addDays(dayStart, 1) - 1 : atMinute(dayStart, minute);
+}
+
+export function isTaskOverdue(task: PomodoroTask, now: number): boolean {
+  const due = taskDueMs(task);
+  return !task.completedAt && due !== null && due < now;
+}
+
+/** Open tasks that are overdue or due before the end of today. */
+export function isTaskDueNow(task: PomodoroTask, now: number): boolean {
+  const due = taskDueMs(task);
+  return !task.completedAt && due !== null && due < addDays(startOfDay(now), 1);
 }
 
 function occursOn(block: PlannedBlock, day: string, weekday: number): boolean {

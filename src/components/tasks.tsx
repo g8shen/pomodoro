@@ -1,9 +1,9 @@
-import { useMemo, useState } from "react";
-import { Segmented, Select, SmallButton } from "./ui";
+import { useEffect, useMemo, useState } from "react";
+import { IconButton, Segmented, Select, SmallButton } from "./ui";
 import { TagChip, TagPicker } from "./tags";
 import { MAX_TASK_NAME_LENGTH, type TaskDetails } from "../lib/storage";
-import { formatMinutesForDisplay, localDayKey } from "../lib/time";
-import { addDays, dayKeyToMs, startOfDay } from "../lib/plan";
+import { formatMinutesForDisplay } from "../lib/time";
+import { DEFAULT_DUE_TIME, dayKeyToMs, formatMinuteOfDay, isTaskOverdue, startOfDay, taskDueMs, timeInputToMinute } from "../lib/plan";
 import type { PomodoroTag, PomodoroTask } from "../types";
 
 type StatusFilter = "open" | "done" | "all";
@@ -13,23 +13,71 @@ const NO_TAG = "__none__";
 const field =
   "h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2.5 text-sm text-zinc-200 outline-none [color-scheme:dark] placeholder:text-zinc-600 focus:border-zinc-600";
 
-function dueLabel(dueDate: string, done: boolean): { text: string; tone: string } {
-  const today = startOfDay(Date.now());
-  const due = dayKeyToMs(dueDate);
-  const days = Math.round((due - today) / 86_400_000);
+function dueLabel(task: PomodoroTask, now: number): { text: string; tone: string } {
+  const done = !!task.completedAt;
+  const due = dayKeyToMs(task.dueDate!);
+  const days = Math.round((due - startOfDay(now)) / 86_400_000);
   const date = new Date(due);
-  const text =
+  const day =
     days === 0
-      ? "Due today"
+      ? "today"
       : days === 1
-        ? "Due tomorrow"
+        ? "tomorrow"
         : days === -1
-          ? "Due yesterday"
+          ? "yesterday"
           : days > 1 && days < 7
-            ? `Due ${date.toLocaleDateString([], { weekday: "short" })}`
-            : `Due ${date.toLocaleDateString([], { month: "short", day: "numeric" })}`;
-  const tone = done ? "text-zinc-600" : days < 0 ? "text-rose-400" : days === 0 ? "text-amber-400" : days <= 2 ? "text-amber-300/80" : "text-zinc-500";
+            ? date.toLocaleDateString([], { weekday: "short" })
+            : date.toLocaleDateString([], { month: "short", day: "numeric" });
+  const minute = task.dueTime ? timeInputToMinute(task.dueTime) : null;
+  const text = `Due ${day}${minute === null ? "" : `, ${formatMinuteOfDay(minute)}`}`;
+  const tone = done
+    ? "text-zinc-600"
+    : isTaskOverdue(task, now)
+      ? "text-rose-400"
+      : days === 0
+        ? "text-amber-400"
+        : days <= 2
+          ? "text-amber-300/80"
+          : "text-zinc-500";
   return { text, tone };
+}
+
+/** Date + time pair. Picking a date with no time fills in 11:59 PM; clearing the date clears both. */
+function DueInputs({
+  date,
+  time,
+  onChange,
+  className = ""
+}: {
+  date: string;
+  time: string;
+  onChange: (date: string, time: string) => void;
+  className?: string;
+}) {
+  return (
+    <div className={`flex min-w-0 items-center gap-1.5 ${className}`}>
+      <input
+        type="date"
+        aria-label="Due date"
+        className={`${field} min-w-0 flex-1 sm:w-[9.5rem] sm:flex-none`}
+        value={date}
+        onChange={(e) => onChange(e.target.value, e.target.value ? time || DEFAULT_DUE_TIME : "")}
+      />
+      <input
+        type="time"
+        aria-label="Due time"
+        className={`${field} w-[7.5rem] shrink-0 disabled:opacity-40`}
+        value={time}
+        disabled={!date}
+        onChange={(e) => onChange(date, e.target.value)}
+      />
+      {date ? (
+        <IconButton aria-label="Clear due date" title="Clear due date" className="h-8 w-8 shrink-0" onClick={() => onChange("", "")}>
+          <span aria-hidden className="text-base leading-none">×</span>
+        </IconButton>
+      ) : null}
+    </div>
+  );
 }
 
 function hoursToMinutes(value: string): number | null {
@@ -62,10 +110,12 @@ function TaskEditor({
   const [name, setName] = useState(task.name);
   const [tagIds, setTagIds] = useState<string[]>(task.tagIds ?? []);
   const [dueDate, setDueDate] = useState(task.dueDate ?? "");
+  const [dueTime, setDueTime] = useState(task.dueTime ?? "");
   const [estimate, setEstimate] = useState(task.estimateMinutes ? String(Math.round((task.estimateMinutes / 60) * 100) / 100) : "");
   const setTag = (id: string, on: boolean) => setTagIds((prev) => (on ? [...prev.filter((x) => x !== id), id] : prev.filter((x) => x !== id)));
   const selected = tagIds.map((id) => tagById.get(id)).filter((tag): tag is PomodoroTag => !!tag);
-  const save = () => onSave({ name, tagIds, dueDate: dueDate || null, estimateMinutes: hoursToMinutes(estimate) });
+  const save = () =>
+    onSave({ name, tagIds, dueDate: dueDate || null, dueTime: dueDate ? dueTime || null : null, estimateMinutes: hoursToMinutes(estimate) });
   const label = "pt-1.5 text-[11px] uppercase tracking-wide text-zinc-500";
 
   return (
@@ -109,10 +159,14 @@ function TaskEditor({
       </div>
 
       <span className={label}>Due</span>
-      <div className="flex items-center gap-1.5">
-        <input type="date" className={field} value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
-        {dueDate ? <SmallButton onClick={() => setDueDate("")}>Clear</SmallButton> : null}
-      </div>
+      <DueInputs
+        date={dueDate}
+        time={dueTime}
+        onChange={(date, time) => {
+          setDueDate(date);
+          setDueTime(time);
+        }}
+      />
 
       <span className={label}>Estimate</span>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -188,10 +242,24 @@ export function TaskList({
   const [tagFilter, setTagFilter] = useState(ALL_TAGS);
   const [name, setName] = useState("");
   const [due, setDue] = useState("");
+  const [dueTime, setDueTime] = useState("");
+  const [newTagIds, setNewTagIds] = useState<string[]>([]);
   const [editingId, setEditingId] = useState<string | null>(null);
 
   const filterTag = tagFilter !== ALL_TAGS && tagFilter !== NO_TAG ? tagById.get(tagFilter) : undefined;
   const effectiveFilter = tagFilter === ALL_TAGS || tagFilter === NO_TAG || filterTag ? tagFilter : ALL_TAGS;
+  const now = Date.now();
+
+  // Filtering by a tag pre-selects it for new tasks, so they show up in the list being looked at.
+  useEffect(() => {
+    if (filterTag) {
+      setNewTagIds((prev) => (prev.includes(filterTag.id) ? prev : [...prev, filterTag.id]));
+    }
+  }, [filterTag]);
+
+  const setNewTag = (id: string, on: boolean) =>
+    setNewTagIds((prev) => (on ? [...prev.filter((x) => x !== id), id] : prev.filter((x) => x !== id)));
+  const newTags = newTagIds.map((id) => tagById.get(id)).filter((tag): tag is PomodoroTag => !!tag);
 
   const visible = useMemo(() => {
     const list = tasks.filter((task) => {
@@ -205,26 +273,28 @@ export function TaskList({
     return list.sort((a, b) => {
       if (!!a.completedAt !== !!b.completedAt) return a.completedAt ? 1 : -1;
       if (a.completedAt && b.completedAt) return b.completedAt.localeCompare(a.completedAt);
-      if (a.dueDate !== b.dueDate) return !a.dueDate ? 1 : !b.dueDate ? -1 : a.dueDate.localeCompare(b.dueDate);
+      const aDue = taskDueMs(a);
+      const bDue = taskDueMs(b);
+      if (aDue !== bDue) return aDue === null ? 1 : bDue === null ? -1 : aDue - bDue;
       return a.createdAt.localeCompare(b.createdAt);
     });
   }, [tasks, status, effectiveFilter]);
 
   const openCount = tasks.filter((task) => !task.completedAt).length;
-  const overdue = tasks.filter((task) => !task.completedAt && task.dueDate && task.dueDate < localDayKey(new Date())).length;
+  const overdue = tasks.filter((task) => isTaskOverdue(task, now)).length;
 
   async function add() {
     if (!name.trim()) {
       return;
     }
-    const ok = await onAdd(name, { dueDate: due || null, tagIds: filterTag ? [filterTag.id] : [] });
+    const ok = await onAdd(name, { dueDate: due || null, dueTime: due ? dueTime || null : null, tagIds: newTagIds });
     if (ok) {
       setName("");
       setDue("");
+      setDueTime("");
+      setNewTagIds(filterTag ? [filterTag.id] : []);
     }
   }
-
-  const tomorrow = localDayKey(new Date(addDays(startOfDay(Date.now()), 1)));
 
   return (
     <div className="space-y-4">
@@ -259,43 +329,58 @@ export function TaskList({
       </div>
 
       <form
-        className="flex flex-wrap gap-2"
+        className="space-y-2 rounded-md border border-zinc-800/70 p-2.5"
         onSubmit={(e) => {
           e.preventDefault();
           void add();
         }}
       >
-        <input
-          className={`${field} h-9 min-w-0 flex-1 basis-56`}
-          value={name}
-          maxLength={MAX_TASK_NAME_LENGTH}
-          onChange={(e) => setName(e.target.value)}
-          placeholder={filterTag ? `New task in #${filterTag.name}` : "New task"}
-        />
-        <input type="date" aria-label="Due date" className={`${field} h-9`} value={due} onChange={(e) => setDue(e.target.value)} />
-        <SmallButton type="submit" className="h-9" disabled={!name.trim()}>
-          Add
-        </SmallButton>
-        {!due ? (
-          <div className="flex basis-full gap-1.5 text-[11px] text-zinc-600">
-            Due
-            <button type="button" className="text-zinc-500 hover:text-zinc-300" onClick={() => setDue(localDayKey(new Date()))}>
-              Today
-            </button>
-            ·
-            <button type="button" className="text-zinc-500 hover:text-zinc-300" onClick={() => setDue(tomorrow)}>
-              Tomorrow
-            </button>
-            ·
-            <button
-              type="button"
-              className="text-zinc-500 hover:text-zinc-300"
-              onClick={() => setDue(localDayKey(new Date(addDays(startOfDay(Date.now()), 7))))}
-            >
-              Next week
-            </button>
+        <div className="flex gap-2">
+          <input
+            className={`${field} h-9 min-w-0 flex-1`}
+            value={name}
+            maxLength={MAX_TASK_NAME_LENGTH}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="New task"
+            aria-label="New task name"
+          />
+          <SmallButton type="submit" tone="primary" className="h-9" disabled={!name.trim()}>
+            Add
+          </SmallButton>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div className="flex w-full min-w-0 flex-col gap-1 sm:w-auto sm:flex-row sm:items-center sm:gap-2">
+            <span className="text-[11px] uppercase tracking-wide text-zinc-500">Due</span>
+            <DueInputs
+              className="w-full sm:w-auto"
+              date={due}
+              time={dueTime}
+              onChange={(date, time) => {
+                setDue(date);
+                setDueTime(time);
+              }}
+            />
           </div>
-        ) : null}
+          <div className="flex min-h-7 flex-wrap items-center gap-1.5">
+            <span className="mr-0.5 text-[11px] uppercase tracking-wide text-zinc-500">Tags</span>
+            {newTags.map((tag) => (
+              <TagChip key={tag.id} tag={tag} onRemove={() => setNewTag(tag.id, false)} />
+            ))}
+            <TagPicker
+              tags={tags}
+              selectedIds={newTagIds}
+              onSetTag={setNewTag}
+              onCreate={(tagName) =>
+                void onCreateTag(tagName).then((tag) => {
+                  if (tag) {
+                    setNewTag(tag.id, true);
+                  }
+                })
+              }
+              label={newTags.length > 0 ? "tag" : "add tag"}
+            />
+          </div>
+        </div>
       </form>
 
       {visible.length === 0 ? (
@@ -316,7 +401,7 @@ export function TaskList({
             const spentMin = spent.get(task.id) ?? 0;
             const scheduledMin = scheduled.get(task.id) ?? 0;
             const estimate = task.estimateMinutes ?? 0;
-            const due = task.dueDate ? dueLabel(task.dueDate, done) : null;
+            const due = task.dueDate ? dueLabel(task, now) : null;
             const ratio = estimate > 0 ? Math.min(1, spentMin / estimate) : 0;
             return (
               <li
