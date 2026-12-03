@@ -19,8 +19,8 @@ While the timer runs, a live mini timer in the top bar shows it from any other t
 - **Tasks as a to-do list**: check tasks off, give them tags (e.g. the class, `#cs101`), a due date and time (defaults to 11:59 PM), and a focus-time estimate
   - Tags can be picked right in the new-task form (filtering by a tag pre-selects it)
   - Filter by tag and by To do / Done / All; open tasks sort by due date and time, and turn red once the due time has passed
-  - Each task shows focused time vs. its estimate and how much time is scheduled ahead
-  - **Schedule** reserves a focus block for the task in the next free calendar slot (sized to the remaining estimate); you adjust it before adding
+  - Each task shows focused time vs. its estimate and how much focus time is scheduled ahead (breaks inside focus blocks don't count)
+  - **Schedule** reserves a focus block for the task in the next free calendar slot (long enough for the remaining estimate plus the breaks between rounds, e.g. 2h of focus at 25/5 → a 2h20 block); you adjust it before adding
   - Focus sessions run on a task automatically get that task's tags
   - **Turn into tag** (in a task's Edit panel) converts a class-style task into a tag: its sessions get the tag and the task is removed
 - Click the big timer to change the length of whatever mode it's on (focus or rest). Time already elapsed is kept, so going from 25 to 50 minutes ten minutes in leaves 40 minutes. Focus and rest lengths are 1–180 minutes
@@ -31,6 +31,8 @@ While the timer runs, a live mini timer in the top bar shows it from any other t
   - Blocks can repeat every day, every weekday, or every week; delete a single day or the whole series
   - Dashed blocks are the plan; solid blocks are the focus sessions you completed
   - **% focused** = focused minutes ÷ planned focus minutes, shown per day, for the visible week/day, and on the timer card for today
+  - Planned focus allows for breaks: a 2h focus block at 25/5 counts as 100 min (4 sessions), so following the plan exactly reads 100%. Each block remembers the timer lengths it was created with, so changing the timer later doesn't rewrite past days; blocks from before this feature use the current lengths
+  - Day headers also show focus sessions done / planned, and focus blocks are lightly shaded where the breaks fall
   - Days with tasks due show "N due" in the calendar header; blocks can be linked to a task
   - **Customize**: add, rename, recolor, and delete block types (e.g. Gym, Class), choose which types count as focus, and set the hours the calendar shows
 - Session notes: write before or during a focus session (attached when it finishes), edit anytime after; shown per task in the focus summary
@@ -68,7 +70,7 @@ While the timer runs, a live mini timer in the top bar shows it from any other t
   - `sessions: { startedAt: string; endedAt: string; taskId: string | null; focusedSeconds: number; note?: string; tagIds?: string[] }[]`
   - `draftNote: string` — the note being written for the current/next focus session; attached to the session when it completes
   - `blockTypes: { id: string; name: string; color: string; countsAsFocus: boolean }[]` — defaults to Focus, Meeting, Lunch, Break
-  - `plannedBlocks: { id: string; typeId: string; title: string; date: "YYYY-MM-DD"; startMinute: number; endMinute: number; repeat: "none" | "daily" | "weekdays" | "weekly"; skipDates?: string[]; taskId?: string }[]` — times are local minutes from midnight; `date` is the first day of a repeating series
+  - `plannedBlocks: { id: string; typeId: string; title: string; date: "YYYY-MM-DD"; startMinute: number; endMinute: number; repeat: "none" | "daily" | "weekdays" | "weekly"; skipDates?: string[]; taskId?: string; cycle?: { focus: number; rest: number } }[]` — times are local minutes from midnight; `date` is the first day of a repeating series
   - `calendarStartHour: number`, `calendarEndHour: number` — hours shown on the calendar (it stretches to fit anything outside them)
 
 ## Run Locally

@@ -30,3 +30,6 @@ npm-debug.log*
 .DS_Store
 .idea/
 .vscode/
+
+# Local test scripts (headless browser checks)
+.scratch/

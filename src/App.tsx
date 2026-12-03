@@ -9,10 +9,12 @@ import { TagChip, TagManager, TagPicker } from "./components/tags";
 import { calculateStreak, formatMinutesForDisplay, formatTime, isSessionToday, localDayKey, minutesToSeconds } from "./lib/time";
 import { UNGROUPED_COLOR, colorForTaskId } from "./lib/colors";
 import {
+  blockLengthForFocus,
+  DAY_MINUTES,
   findFreeSlot,
   occurrencesOn,
   percent,
-  plannedFocusMinutes,
+  plannedFocus,
   scheduledMinutesByTask,
   spentMinutesByTask,
   startOfDay,
@@ -299,11 +301,12 @@ export default function App() {
   const taskById = useMemo(() => new Map(state.tasks.map((task) => [task.id, task])), [state.tasks]);
   const activeTask = state.activeTaskId ? taskById.get(state.activeTaskId) ?? null : null;
   const spentByTask = useMemo(() => spentMinutesByTask(state.sessions), [state.sessions]);
+  const timerCycle = useMemo(() => ({ focus: state.focusMinutes, rest: state.restMinutes }), [state.focusMinutes, state.restMinutes]);
   const scheduledByTask = useMemo(
-    () => scheduledMinutesByTask(state.plannedBlocks, new Map(state.blockTypes.map((type) => [type.id, type])), Date.now()),
+    () => scheduledMinutesByTask(state.plannedBlocks, new Map(state.blockTypes.map((type) => [type.id, type])), Date.now(), timerCycle),
     // Sessions changing is a good-enough signal that time has moved on.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [state.plannedBlocks, state.blockTypes, state.sessions]
+    [state.plannedBlocks, state.blockTypes, state.sessions, timerCycle]
   );
   const tagById = useMemo(() => new Map(state.tags.map((tag) => [tag.id, tag])), [state.tags]);
   // The active task's own tags first, then any extra per-session tags; edits go to the task (see setFocusTag).
@@ -345,9 +348,9 @@ export default function App() {
 
   const plannedFocusToday = useMemo(() => {
     const types = new Map(state.blockTypes.map((type) => [type.id, type]));
-    return plannedFocusMinutes(occurrencesOn(state.plannedBlocks, types, startOfDay(Date.now())));
+    return plannedFocus(occurrencesOn(state.plannedBlocks, types, startOfDay(Date.now())), timerCycle).minutes;
     // Recomputed when sessions change too, which covers crossing midnight during normal use.
-  }, [state.blockTypes, state.plannedBlocks, todaySessions]);
+  }, [state.blockTypes, state.plannedBlocks, todaySessions, timerCycle]);
   const focusedTodayPct = percent(focusedTodayMinutes, plannedFocusToday);
 
   const summaryRows = useMemo(() => {
@@ -592,7 +595,9 @@ export default function App() {
       return;
     }
     const remaining = (task.estimateMinutes ?? 0) - (spentByTask.get(task.id) ?? 0) - (scheduledByTask.get(task.id) ?? 0);
-    const duration = remaining > 0 ? Math.min(120, Math.max(30, Math.ceil(remaining / 15) * 15)) : 60;
+    // Size the block for the focus still needed (one round up to 2h), plus the breaks between rounds.
+    const focusNeeded = remaining > 0 ? Math.min(120, Math.max(state.focusMinutes, remaining)) : 60;
+    const duration = Math.min(DAY_MINUTES - 15, Math.ceil(blockLengthForFocus(focusNeeded, timerCycle) / 5) * 5);
     const types = new Map(state.blockTypes.map((type) => [type.id, type]));
     const slot = findFreeSlot(state.plannedBlocks, types, Date.now(), duration, state.calendarStartHour, state.calendarEndHour);
     setBlockDraft({
@@ -1176,6 +1181,7 @@ export default function App() {
             actions={plannerActions}
             onOpenDraft={setBlockDraft}
             jumpTo={calendarJump}
+            cycle={timerCycle}
           />
         </Card>
 

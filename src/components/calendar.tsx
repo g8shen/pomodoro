@@ -9,13 +9,15 @@ import {
   formatMinuteOfDay,
   occurrencesOn,
   percent,
-  plannedFocusMinutes,
+  plannedFocus,
+  restSegments,
+  sessionsOn,
   startOfDay,
   startOfWeek,
   timeInputToMinute,
   type Occurrence
 } from "../lib/plan";
-import type { BlockType, PlannedBlock, PomodoroSession, PomodoroTask } from "../types";
+import type { BlockType, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroTask } from "../types";
 
 const HOUR_PX = 48;
 const HOUR_MS = 3_600_000;
@@ -94,7 +96,8 @@ export function CalendarView({
   endHour,
   actions,
   onOpenDraft,
-  jumpTo
+  jumpTo,
+  cycle
 }: {
   sessions: PomodoroSession[];
   taskById: Map<string, PomodoroTask>;
@@ -108,6 +111,8 @@ export function CalendarView({
   onOpenDraft: (draft: BlockDraft) => void;
   /** Change to show this day (e.g. where a task was just scheduled). */
   jumpTo?: { dayStart: number; nonce: number } | null;
+  /** Current timer lengths, for blocks saved before they remembered their own. */
+  cycle: PomodoroCycle;
 }) {
   const [now, setNow] = useState(() => Date.now());
   const today = startOfDay(now);
@@ -157,16 +162,18 @@ export function CalendarView({
           }))
           .filter((s) => s.end > s.start);
         const focused = focusedMinutesOn(sessions, dayStart);
-        const planned = plannedFocusMinutes(occurrences);
+        const target = plannedFocus(occurrences, cycle);
         return {
           dayStart,
           plan: layout(occurrences.map((o) => ({ item: o, start: o.start, end: o.end }))),
           actual: layout(daySessions),
           focused,
-          planned
+          planned: target.minutes,
+          sessionCount: sessionsOn(sessions, dayStart),
+          plannedPomodoros: target.pomodoros
         };
       }),
-    [days, plannedBlocks, typeById, sessions]
+    [days, plannedBlocks, typeById, sessions, cycle]
   );
 
   // Show the configured hours, stretched to include anything scheduled or recorded outside them.
@@ -192,6 +199,8 @@ export function CalendarView({
     return {
       focused: columns.reduce((sum, c) => sum + c.focused, 0),
       planned: columns.reduce((sum, c) => sum + c.planned, 0),
+      sessionCount: columns.reduce((sum, c) => sum + c.sessionCount, 0),
+      plannedPomodoros: columns.reduce((sum, c) => sum + c.plannedPomodoros, 0),
       byType: blockTypes.filter((t) => (byType.get(t.id) ?? 0) > 0).map((t) => ({ type: t, minutes: byType.get(t.id)! }))
     };
   }, [columns, blockTypes]);
@@ -351,6 +360,17 @@ export function CalendarView({
             </>
           ) : null}
         </span>
+        {totals.plannedPomodoros > 0 || totals.sessionCount > 0 ? (
+          <span>
+            <span className="font-mono text-zinc-100">{totals.sessionCount}</span>
+            {totals.plannedPomodoros > 0 ? (
+              <>
+                /<span className="font-mono text-zinc-200">{totals.plannedPomodoros}</span>
+              </>
+            ) : null}{" "}
+            sessions
+          </span>
+        ) : null}
         {totals.byType.map(({ type, minutes }) => (
           <span key={type.id} className="inline-flex items-center gap-1.5">
             <span className="h-2 w-2 rounded-full" style={{ backgroundColor: type.color }} />
@@ -397,13 +417,23 @@ export function CalendarView({
                         ? `${compact(col.focused)} focused`
                         : " "}
                   </div>
+                  <div className="flex min-w-0 items-baseline gap-2 text-[10px]">
+                    <span
+                      className={`shrink-0 font-mono ${col.plannedPomodoros > 0 || col.sessionCount > 0 ? "text-zinc-500" : "invisible"}`}
+                      title="Focus sessions done / planned (breaks taken out)"
+                    >
+                      <span className={`mr-1 inline-block h-1.5 w-1.5 rounded-full ${col.plannedPomodoros > 0 && col.sessionCount >= col.plannedPomodoros ? "bg-emerald-400" : "bg-rose-400/80"}`} />
+                      {col.sessionCount}
+                      {col.plannedPomodoros > 0 ? `/${col.plannedPomodoros}` : ""}
+                    </span>
                   <div
-                    className={`truncate text-[10px] ${due.length > 0 ? "text-amber-400" : "invisible"}`}
+                    className={`min-w-0 truncate ${due.length > 0 ? "text-amber-400" : "invisible"}`}
                     title={due
                       .map((task) => `Due${task.dueTime ? ` ${formatMinuteOfDay(timeInputToMinute(task.dueTime) ?? 0)}` : ""}: ${task.name}`)
                       .join("\n")}
                   >
                     {due.length > 0 ? (isWeek ? `${due.length} due` : `Due: ${due.map((task) => task.name).join(", ")}`) : "\u00a0"}
+                  </div>
                   </div>
                 </button>
               );
@@ -460,6 +490,8 @@ export function CalendarView({
                       const linkedTask = o.block.taskId ? taskById.get(o.block.taskId) : undefined;
                       const name = o.block.title || linkedTask?.name || o.type?.name || "Block";
                       const laneWidth = planWidth / p.lanes;
+                      const lengthMinutes = (p.end - p.start) / 60_000;
+                      const breaks = o.type?.countsAsFocus ? restSegments(lengthMinutes, o.block.cycle ?? cycle) : [];
                       return (
                         <button
                           key={`${o.block.id}-${o.day}`}
@@ -478,14 +510,22 @@ export function CalendarView({
                             color
                           }}
                         >
+                          {breaks.map(([from, to]) => (
+                            <span
+                              key={from}
+                              aria-hidden
+                              className="pointer-events-none absolute inset-x-0 bg-zinc-950/45"
+                              style={{ top: (from / 60) * HOUR_PX - 1, height: ((to - from) / 60) * HOUR_PX }}
+                            />
+                          ))}
                           {h >= 16 ? (
-                            <span className="block truncate pt-0.5 font-medium">
+                            <span className="relative block truncate pt-0.5 font-medium">
                               {o.block.repeat !== "none" ? "↻ " : ""}
                               {name}
                             </span>
                           ) : null}
                           {h >= 34 ? (
-                            <span className="block truncate tabular-nums text-zinc-400">
+                            <span className="relative block truncate tabular-nums text-zinc-400">
                               {clock(p.start)}
                               {isWeek ? "" : ` – ${clock(p.end)}`}
                             </span>
@@ -563,7 +603,13 @@ export function CalendarView({
           <span className="h-2.5 w-3.5 rounded-sm border-l-2 border-zinc-400 bg-zinc-400/30" />
           Focused
         </span>
-        <span>% = focused ÷ planned focus</span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="relative h-2.5 w-3.5 overflow-hidden rounded-sm border border-dashed border-zinc-500 bg-zinc-500/10">
+            <span className="absolute inset-x-0 top-1/2 h-1 bg-zinc-950/60" />
+          </span>
+          Break
+        </span>
+        <span>% = focused ÷ planned focus, breaks excluded</span>
       </div>
     </div>
   );

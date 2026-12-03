@@ -58,6 +58,16 @@ export interface PlannedBlock {
   skipDates?: string[];
   /** Task this time is reserved for. */
   taskId?: string;
+  /**
+   * Timer lengths (minutes) when the block was created, so planned focus can allow for breaks
+   * without past days changing when the timer settings do. Older blocks use the current settings.
+   */
+  cycle?: PomodoroCycle;
+}
+
+export interface PomodoroCycle {
+  focus: number;
+  rest: number;
 }
 
 export interface PomodoroState {

@@ -1,4 +1,4 @@
-import type { BlockType, PlannedBlock, PomodoroSession, PomodoroTask, Repeat } from "../types";
+import type { BlockType, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroTask, Repeat } from "../types";
 import { localDayKey } from "./time";
 
 export const MINUTE_MS = 60_000;
@@ -119,22 +119,76 @@ export function occurrencesOn(blocks: PlannedBlock[], types: Map<string, BlockTy
     .sort((a, b) => a.start - b.start || a.end - b.end);
 }
 
-/** Planned focus minutes, with overlapping focus blocks merged so double-booking isn't counted twice. */
-export function plannedFocusMinutes(occurrences: Occurrence[]): number {
+export type PlannedFocus = {
+  /** Focus you can actually do in the planned time once breaks are taken out. */
+  minutes: number;
+  /** Full focus rounds that fit. */
+  pomodoros: number;
+};
+
+/**
+ * How a stretch of `length` minutes splits into focus rounds: whole focus+rest cycles, then a final
+ * round that counts if a full focus fits (its break can spill past the block). 2h at 25/5 → 100 min, 4.
+ */
+export function focusInStretch(length: number, cycle: PomodoroCycle): PlannedFocus {
+  const period = cycle.focus + cycle.rest;
+  const full = Math.floor(length / period);
+  const rest = length - full * period;
+  return {
+    minutes: full * cycle.focus + Math.min(rest, cycle.focus),
+    pomodoros: full + (rest >= cycle.focus ? 1 : 0)
+  };
+}
+
+/** Shortest block holding `focus` minutes of focus with breaks between rounds (the inverse of focusInStretch). */
+export function blockLengthForFocus(focus: number, cycle: PomodoroCycle): number {
+  const rounds = Math.max(1, Math.ceil(focus / cycle.focus));
+  return focus + (rounds - 1) * cycle.rest;
+}
+
+/** Rest stretches (minutes from the block start) inside a block, for shading the calendar. */
+export function restSegments(length: number, cycle: PomodoroCycle): Array<[number, number]> {
+  const segments: Array<[number, number]> = [];
+  for (let at = cycle.focus; at < length; at += cycle.focus + cycle.rest) {
+    segments.push([at, Math.min(length, at + cycle.rest)]);
+  }
+  return segments;
+}
+
+/**
+ * Planned focus for a day, allowing for breaks. Overlapping focus blocks are merged so double-booking
+ * isn't counted twice; a merged stretch uses the timer lengths of the block that starts it.
+ */
+export function plannedFocus(occurrences: Occurrence[], fallback: PomodoroCycle): PlannedFocus {
   const ranges = occurrences
     .filter((o) => o.type?.countsAsFocus)
-    .map((o) => [o.start, o.end] as const)
-    .sort((a, b) => a[0] - b[0]);
-  let total = 0;
-  let cursor = Number.NEGATIVE_INFINITY;
-  for (const [start, end] of ranges) {
-    const from = Math.max(start, cursor);
-    if (end > from) {
-      total += end - from;
+    .map((o) => ({ start: o.start, end: o.end, cycle: o.block.cycle ?? fallback }))
+    .sort((a, b) => a.start - b.start);
+  const merged: typeof ranges = [];
+  for (const range of ranges) {
+    const last = merged[merged.length - 1];
+    if (last && range.start <= last.end) {
+      last.end = Math.max(last.end, range.end);
+    } else {
+      merged.push({ ...range });
     }
-    cursor = Math.max(cursor, end);
   }
-  return Math.round(total / MINUTE_MS);
+  return merged.reduce<PlannedFocus>(
+    (total, range) => {
+      const part = focusInStretch(Math.round((range.end - range.start) / MINUTE_MS), range.cycle);
+      return { minutes: total.minutes + part.minutes, pomodoros: total.pomodoros + part.pomodoros };
+    },
+    { minutes: 0, pomodoros: 0 }
+  );
+}
+
+/** Focus sessions that ended on the given day. */
+export function sessionsOn(sessions: PomodoroSession[], dayStart: number): number {
+  const end = addDays(dayStart, 1);
+  return sessions.filter((session) => {
+    const ended = new Date(session.endedAt).getTime();
+    return ended >= dayStart && ended < end;
+  }).length;
 }
 
 /** Focused minutes from sessions that ended on the given day (matches "Today's focus"). */
@@ -161,11 +215,15 @@ export function spentMinutesByTask(sessions: PomodoroSession[]): Map<string, num
   return totals;
 }
 
-/** Planned minutes still ahead (from `now`) for each task, looking `days` days forward. */
+/**
+ * Planned focus minutes still ahead (from `now`) for each task, looking `days` days forward.
+ * Focus blocks count their focus rounds only (breaks excluded), matching how estimates are spent.
+ */
 export function scheduledMinutesByTask(
   blocks: PlannedBlock[],
   types: Map<string, BlockType>,
   now: number,
+  fallback: PomodoroCycle,
   days = 28
 ): Map<string, number> {
   const totals = new Map<string, number>();
@@ -178,7 +236,13 @@ export function scheduledMinutesByTask(
     for (const o of occurrencesOn(linked, types, addDays(today, i))) {
       const from = Math.max(o.start, now);
       if (o.end > from) {
-        totals.set(o.block.taskId!, (totals.get(o.block.taskId!) ?? 0) + (o.end - from) / MINUTE_MS);
+        let minutes = (o.end - from) / MINUTE_MS;
+        if (o.type?.countsAsFocus) {
+          const cycle = o.block.cycle ?? fallback;
+          const focusBy = (ms: number) => focusInStretch((ms - o.start) / MINUTE_MS, cycle).minutes;
+          minutes = focusBy(o.end) - focusBy(from);
+        }
+        totals.set(o.block.taskId!, (totals.get(o.block.taskId!) ?? 0) + minutes);
       }
     }
   }

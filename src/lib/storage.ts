@@ -1,4 +1,4 @@
-import type { BlockType, PlannedBlock, PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask, Repeat } from "../types";
+import type { BlockType, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask, Repeat } from "../types";
 
 const STORAGE_KEY = "pomodoro-data";
 export const MAX_NOTE_LENGTH = 2000;
@@ -213,8 +213,23 @@ function normalizeBlock(raw: unknown, typeIds: Set<string>, taskIds: Set<string>
     endMinute: maybe.endMinute,
     repeat: REPEATS.includes(maybe.repeat as Repeat) ? (maybe.repeat as Repeat) : "none",
     ...(skipDates.length > 0 ? { skipDates } : {}),
-    ...(typeof maybe.taskId === "string" && taskIds.has(maybe.taskId) ? { taskId: maybe.taskId } : {})
+    ...(typeof maybe.taskId === "string" && taskIds.has(maybe.taskId) ? { taskId: maybe.taskId } : {}),
+    ...(isCycle(maybe.cycle) ? { cycle: { focus: maybe.cycle.focus, rest: maybe.cycle.rest } } : {})
   };
+}
+
+function isCycle(value: unknown): value is PomodoroCycle {
+  const cycle = value as PomodoroCycle | undefined;
+  return (
+    !!cycle &&
+    typeof cycle === "object" &&
+    typeof cycle.focus === "number" &&
+    typeof cycle.rest === "number" &&
+    cycle.focus > 0 &&
+    cycle.focus <= 180 &&
+    cycle.rest > 0 &&
+    cycle.rest <= 180
+  );
 }
 
 function clampHour(value: unknown, fallback: number): number {
@@ -749,7 +764,7 @@ export async function updateCalendarHours(startHour: number, endHour: number): P
   });
 }
 
-export type BlockInput = Omit<PlannedBlock, "id" | "skipDates"> & { id?: string };
+export type BlockInput = Omit<PlannedBlock, "id" | "skipDates" | "cycle"> & { id?: string };
 
 export async function saveBlock(input: BlockInput): Promise<PomodoroState> {
   const title = input.title.trim().slice(0, MAX_BLOCK_TITLE_LENGTH);
@@ -791,7 +806,12 @@ export async function saveBlock(input: BlockInput): Promise<PomodoroState> {
         existing.taskId = taskId;
       }
     } else {
-      data.plannedBlocks.push({ id: makeId(), ...fields, ...(taskId ? { taskId } : {}) });
+      data.plannedBlocks.push({
+        id: makeId(),
+        ...fields,
+        ...(taskId ? { taskId } : {}),
+        cycle: { focus: data.focusMinutes, rest: data.restMinutes }
+      });
     }
   });
 }
