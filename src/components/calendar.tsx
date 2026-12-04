@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Chevron, IconButton, Segmented, SmallButton } from "./ui";
 import { PlannerSettings, type BlockDraft } from "./planner";
 import { formatMinutesForDisplay, localDayKey } from "../lib/time";
@@ -582,23 +582,36 @@ export function CalendarView({
                     {col.breaks.map((gap) => {
                       const top = y(col.dayStart, gap.start);
                       const h = y(col.dayStart, gap.end) - top;
-                      // Week columns are narrow: only label a break with room for it. The day view labels
-                      // every break, letting short ones overlap the edges of the sessions around them.
-                      if (isWeek && h < 12) {
-                        return null;
-                      }
                       const minutes = (gap.end - gap.start) / 60_000;
+                      const label = isWeek ? compact(minutes) : `${formatMinutesForDisplay(minutes)} break`;
+                      const fits = h >= 12;
                       return (
-                        <div
-                          key={`break-${gap.start}`}
-                          className="pointer-events-none absolute z-[3] flex items-center justify-end pr-1"
-                          style={{ top: top + h / 2 - 6, height: 12, left: `${planWidth}%`, right: 0 }}
-                        >
-                          <span className="rounded-full border border-zinc-800 bg-zinc-950 px-1.5 text-[10px] leading-[10px] text-zinc-500"
+                        <Fragment key={`break-${gap.start}`}>
+                          <div
+                            onPointerDown={(e) => e.stopPropagation()}
+                            title={`Break · ${formatMinutesForDisplay(minutes)}\n${clock(gap.start)} – ${clock(gap.end)}`}
+                            className="absolute z-[1] flex cursor-default items-center justify-center overflow-hidden rounded-sm"
+                            style={{
+                              top,
+                              height: h,
+                              left: `calc(${planWidth}% + 2px)`,
+                              width: `calc(${100 - planWidth}% - 4px)`,
+                              backgroundColor: "rgba(113, 113, 122, 0.08)",
+                              backgroundImage: "repeating-linear-gradient(135deg, rgba(113, 113, 122, 0.18) 0 3px, transparent 3px 7px)"
+                            }}
                           >
-                            {isWeek ? compact(minutes) : `${formatMinutesForDisplay(minutes)} break`}
-                          </span>
-                        </div>
+                            {fits ? <span className="truncate px-1 text-[10px] leading-3 text-zinc-500">{label}</span> : null}
+                          </div>
+                          {!fits && !isWeek ? (
+                            // Too short to hold its label: float it over the session edges, clear of their text.
+                            <span
+                              className="pointer-events-none absolute right-1 z-[3] rounded-full border border-zinc-800 bg-zinc-950 px-1.5 text-[10px] leading-[10px] text-zinc-500"
+                              style={{ top: top + h / 2 - 6 }}
+                            >
+                              {label}
+                            </span>
+                          ) : null}
+                        </Fragment>
                       );
                     })}
 
@@ -632,6 +645,13 @@ export function CalendarView({
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-3.5 rounded-sm border-l-2 border-zinc-400 bg-zinc-400/30" />
           Focused
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span
+            className="h-2.5 w-3.5 rounded-sm"
+            style={{ backgroundImage: "repeating-linear-gradient(135deg, rgba(113, 113, 122, 0.45) 0 2px, transparent 2px 4px)" }}
+          />
+          Break
         </span>
         <span>% = focused ÷ planned focus, breaks excluded</span>
       </div>

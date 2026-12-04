@@ -33,7 +33,7 @@ While the timer runs, a live mini timer in the top bar shows it from any other t
   - **% focused** = focused minutes ÷ planned focus minutes, shown per day, for the visible week/day, and on the timer card for today
   - Planned focus allows for breaks: a 2h focus block at 25/5 counts as 100 min (4 sessions), so following the plan exactly reads 100%. Each block remembers the timer lengths it was created with, so changing the timer later doesn't rewrite past days; blocks from before this feature use the current lengths
   - Day headers also show focus sessions done / planned
-  - The actual-focus column labels the breaks between sessions (in week view, only breaks long enough to fit a label)
+  - The actual-focus column shows the breaks between sessions as striped blocks spanning the whole gap, labeled with their length (hover for the times)
   - Days with tasks due show "N due" in the calendar header; blocks can be linked to a task
   - **Customize**: add, rename, recolor, and delete block types (e.g. Gym, Class), choose which types count as focus, and set the hours the calendar shows
 - Session notes: write before or during a focus session (attached when it finishes), edit anytime after; shown per task in the focus summary
