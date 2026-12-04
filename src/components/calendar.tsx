@@ -10,7 +10,6 @@ import {
   occurrencesOn,
   percent,
   plannedFocus,
-  restSegments,
   sessionsOn,
   startOfDay,
   startOfWeek,
@@ -82,6 +81,23 @@ function clock(ms: number): string {
 
 function hourLabel(hour: number): string {
   return new Date(2000, 0, 1, hour % 24).toLocaleTimeString([], { hour: "numeric" });
+}
+
+/** Breaks shorter than this aren't labeled (a session that ended and the next started right away). */
+const MIN_BREAK_MS = 60_000;
+
+/** Gaps between one focus session ending and the next starting on the same day. */
+function breaksBetween(sessions: Array<{ start: number; end: number }>): Array<{ start: number; end: number }> {
+  const sorted = [...sessions].sort((a, b) => a.start - b.start);
+  const result: Array<{ start: number; end: number }> = [];
+  let cursor = sorted[0]?.end ?? 0;
+  for (const s of sorted.slice(1)) {
+    if (s.start - cursor >= MIN_BREAK_MS) {
+      result.push({ start: cursor, end: s.start });
+    }
+    cursor = Math.max(cursor, s.end);
+  }
+  return result;
 }
 
 type Drag = { dayStart: number; anchor: number; current: number; pointerType: string; y0: number; moved: boolean };
@@ -167,6 +183,7 @@ export function CalendarView({
           dayStart,
           plan: layout(occurrences.map((o) => ({ item: o, start: o.start, end: o.end }))),
           actual: layout(daySessions),
+          breaks: breaksBetween(daySessions),
           focused,
           planned: target.minutes,
           sessionCount: sessionsOn(sessions, dayStart),
@@ -490,8 +507,6 @@ export function CalendarView({
                       const linkedTask = o.block.taskId ? taskById.get(o.block.taskId) : undefined;
                       const name = o.block.title || linkedTask?.name || o.type?.name || "Block";
                       const laneWidth = planWidth / p.lanes;
-                      const lengthMinutes = (p.end - p.start) / 60_000;
-                      const breaks = o.type?.countsAsFocus ? restSegments(lengthMinutes, o.block.cycle ?? cycle) : [];
                       return (
                         <button
                           key={`${o.block.id}-${o.day}`}
@@ -510,22 +525,14 @@ export function CalendarView({
                             color
                           }}
                         >
-                          {breaks.map(([from, to]) => (
-                            <span
-                              key={from}
-                              aria-hidden
-                              className="pointer-events-none absolute inset-x-0 bg-zinc-950/45"
-                              style={{ top: (from / 60) * HOUR_PX - 1, height: ((to - from) / 60) * HOUR_PX }}
-                            />
-                          ))}
                           {h >= 16 ? (
-                            <span className="relative block truncate pt-0.5 font-medium">
+                            <span className="block truncate pt-0.5 font-medium">
                               {o.block.repeat !== "none" ? "↻ " : ""}
                               {name}
                             </span>
                           ) : null}
                           {h >= 34 ? (
-                            <span className="relative block truncate tabular-nums text-zinc-400">
+                            <span className="block truncate tabular-nums text-zinc-400">
                               {clock(p.start)}
                               {isWeek ? "" : ` – ${clock(p.end)}`}
                             </span>
@@ -572,6 +579,29 @@ export function CalendarView({
                       );
                     })}
 
+                    {col.breaks.map((gap) => {
+                      const top = y(col.dayStart, gap.start);
+                      const h = y(col.dayStart, gap.end) - top;
+                      // Week columns are narrow: only label a break with room for it. The day view labels
+                      // every break, letting short ones overlap the edges of the sessions around them.
+                      if (isWeek && h < 12) {
+                        return null;
+                      }
+                      const minutes = (gap.end - gap.start) / 60_000;
+                      return (
+                        <div
+                          key={`break-${gap.start}`}
+                          className="pointer-events-none absolute z-[3] flex items-center justify-end pr-1"
+                          style={{ top: top + h / 2 - 6, height: 12, left: `${planWidth}%`, right: 0 }}
+                        >
+                          <span className="rounded-full border border-zinc-800 bg-zinc-950 px-1.5 text-[10px] leading-[10px] text-zinc-500"
+                          >
+                            {isWeek ? compact(minutes) : `${formatMinutesForDisplay(minutes)} break`}
+                          </span>
+                        </div>
+                      );
+                    })}
+
                     {preview ? (
                       <div
                         className="pointer-events-none absolute left-0.5 right-0.5 z-[3] rounded-md border border-emerald-400/70 bg-emerald-400/15 px-1.5 text-[11px] text-emerald-300"
@@ -602,12 +632,6 @@ export function CalendarView({
         <span className="inline-flex items-center gap-1.5">
           <span className="h-2.5 w-3.5 rounded-sm border-l-2 border-zinc-400 bg-zinc-400/30" />
           Focused
-        </span>
-        <span className="inline-flex items-center gap-1.5">
-          <span className="relative h-2.5 w-3.5 overflow-hidden rounded-sm border border-dashed border-zinc-500 bg-zinc-500/10">
-            <span className="absolute inset-x-0 top-1/2 h-1 bg-zinc-950/60" />
-          </span>
-          Break
         </span>
         <span>% = focused ÷ planned focus, breaks excluded</span>
       </div>

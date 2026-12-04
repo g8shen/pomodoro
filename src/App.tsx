@@ -461,12 +461,17 @@ export default function App() {
     clearFocusSession();
   }
 
-  /** Switch focus/rest. A running timer keeps running in the new mode (auto-switch then continues from it). */
+  /**
+   * Switch focus/rest. A running timer keeps running in the new mode, and with auto-switch on an idle
+   * or paused timer starts too: switching by hand is "go to the next phase now", like the automatic switch.
+   */
   function toggleMode() {
     const nextMode: Mode = mode === "focus" ? "rest" : "focus";
     const seconds = durationFor(nextMode, state);
+    const run = isRunning || state.autoSwitch;
     clearFocusSession();
-    if (isRunning) {
+    if (run) {
+      // Set before isRunning flips so the countdown effect keeps this deadline instead of anchoring its own.
       deadlineRef.current = Date.now() + seconds * 1000;
       if (nextMode === "focus") {
         beginFocusTracking(seconds, state.activeTaskId);
@@ -475,6 +480,10 @@ export default function App() {
     setDurationDraft(null);
     setMode(nextMode);
     setRemainingSeconds(seconds);
+    if (run && !isRunning) {
+      setError(null);
+      setIsRunning(true);
+    }
   }
 
   /**
@@ -1003,6 +1012,7 @@ export default function App() {
             <Button
               className={isRestMode ? "border-sky-700 bg-sky-900/50 hover:bg-sky-800/60" : ""}
               onClick={toggleMode}
+              title={state.autoSwitch && !isRunning ? `Switch and start ${isRestMode ? "focus" : "rest"} now` : undefined}
             >
               {modeToggleLabel}
             </Button>

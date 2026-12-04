@@ -24,7 +24,7 @@ While the timer runs, a live mini timer in the top bar shows it from any other t
   - Focus sessions run on a task automatically get that task's tags
   - **Turn into tag** (in a task's Edit panel) converts a class-style task into a tag: its sessions get the tag and the task is removed
 - Click the big timer to change the length of whatever mode it's on (focus or rest). Time already elapsed is kept, so going from 25 to 50 minutes ten minutes in leaves 40 minutes. Focus and rest lengths are 1–180 minutes
-- Controls for start, pause, reset, and mode switching. Switching modes while the timer runs keeps it running in the new mode, and auto-switch continues from there (every auto-started focus round is recorded)
+- Controls for start, pause, reset, and mode switching. Switching modes while the timer runs keeps it running in the new mode, and auto-switch continues from there (every auto-started focus round is recorded). With auto-switch on, switching modes also starts an idle or paused timer
 - Previous focus sessions: one **Edit** panel per session to change its task, tags, and note together (one Save), plus Delete and bulk delete
 - **Calendar (Day / Week)**: plan your day like a calendar and compare it with what you actually did
   - Drag on the calendar (or tap, or use **+ Plan**) to add a block: focus time, meetings, lunch, breaks…
@@ -32,7 +32,8 @@ While the timer runs, a live mini timer in the top bar shows it from any other t
   - Dashed blocks are the plan; solid blocks are the focus sessions you completed
   - **% focused** = focused minutes ÷ planned focus minutes, shown per day, for the visible week/day, and on the timer card for today
   - Planned focus allows for breaks: a 2h focus block at 25/5 counts as 100 min (4 sessions), so following the plan exactly reads 100%. Each block remembers the timer lengths it was created with, so changing the timer later doesn't rewrite past days; blocks from before this feature use the current lengths
-  - Day headers also show focus sessions done / planned, and focus blocks are lightly shaded where the breaks fall
+  - Day headers also show focus sessions done / planned
+  - The actual-focus column labels the breaks between sessions (in week view, only breaks long enough to fit a label)
   - Days with tasks due show "N due" in the calendar header; blocks can be linked to a task
   - **Customize**: add, rename, recolor, and delete block types (e.g. Gym, Class), choose which types count as focus, and set the hours the calendar shows
 - Session notes: write before or during a focus session (attached when it finishes), edit anytime after; shown per task in the focus summary

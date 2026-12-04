@@ -146,15 +146,6 @@ export function blockLengthForFocus(focus: number, cycle: PomodoroCycle): number
   return focus + (rounds - 1) * cycle.rest;
 }
 
-/** Rest stretches (minutes from the block start) inside a block, for shading the calendar. */
-export function restSegments(length: number, cycle: PomodoroCycle): Array<[number, number]> {
-  const segments: Array<[number, number]> = [];
-  for (let at = cycle.focus; at < length; at += cycle.focus + cycle.rest) {
-    segments.push([at, Math.min(length, at + cycle.rest)]);
-  }
-  return segments;
-}
-
 /**
  * Planned focus for a day, allowing for breaks. Overlapping focus blocks are merged so double-booking
  * isn't counted twice; a merged stretch uses the timer lengths of the block that starts it.
