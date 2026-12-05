@@ -276,17 +276,12 @@ export default function App() {
         setError(err instanceof Error ? err.message : "Failed to complete timer.");
       } finally {
         if (state.autoSwitch) {
-          // The next phase follows whatever mode just finished (including one picked by hand), and an
-          // auto-started focus phase is recorded too. Previously only focus rounds started with the
-          // Start button were tracked, so after switching modes the auto-run focus rounds were lost.
+          // Queue up the next phase (following whatever mode just finished, including one picked by hand)
+          // but leave it paused: the user presses Start when ready. Start begins focus tracking.
           const nextMode: Mode = mode === "focus" ? "rest" : "focus";
-          const seconds = durationFor(nextMode, state);
-          if (nextMode === "focus") {
-            beginFocusTracking(seconds, state.activeTaskId);
-          }
-          deadlineRef.current = Date.now() + seconds * 1000;
+          setIsRunning(false);
           setMode(nextMode);
-          setRemainingSeconds(seconds);
+          setRemainingSeconds(durationFor(nextMode, state));
         } else {
           setIsRunning(false);
           setRemainingSeconds(0);
@@ -462,16 +457,15 @@ export default function App() {
   }
 
   /**
-   * Switch focus/rest. A running timer keeps running in the new mode, and with auto-switch on an idle
-   * or paused timer starts too: switching by hand is "go to the next phase now", like the automatic switch.
+   * Switch focus/rest. A running timer keeps running in the new mode; an idle or paused timer stays
+   * paused until Start is pressed.
    */
   function toggleMode() {
     const nextMode: Mode = mode === "focus" ? "rest" : "focus";
     const seconds = durationFor(nextMode, state);
-    const run = isRunning || state.autoSwitch;
     clearFocusSession();
-    if (run) {
-      // Set before isRunning flips so the countdown effect keeps this deadline instead of anchoring its own.
+    if (isRunning) {
+      // Mode changes while running anchor their own deadline; the countdown effect keeps it.
       deadlineRef.current = Date.now() + seconds * 1000;
       if (nextMode === "focus") {
         beginFocusTracking(seconds, state.activeTaskId);
@@ -480,10 +474,6 @@ export default function App() {
     setDurationDraft(null);
     setMode(nextMode);
     setRemainingSeconds(seconds);
-    if (run && !isRunning) {
-      setError(null);
-      setIsRunning(true);
-    }
   }
 
   /**
@@ -1012,7 +1002,6 @@ export default function App() {
             <Button
               className={isRestMode ? "border-sky-700 bg-sky-900/50 hover:bg-sky-800/60" : ""}
               onClick={toggleMode}
-              title={state.autoSwitch && !isRunning ? `Switch and start ${isRestMode ? "focus" : "rest"} now` : undefined}
             >
               {modeToggleLabel}
             </Button>
