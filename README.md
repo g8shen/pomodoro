@@ -1,3 +1,7 @@
+# Website
+
+Site is live at: https://minimal-pomodoro-psi.vercel.app/
+
 # Minimal Pomodoro
 
 A local-first Pomodoro app with a minimal dark interface, task tracking, configurable focus/rest durations, and browser `localStorage` persistence. Fully static — deployable to Vercel or any static host.
