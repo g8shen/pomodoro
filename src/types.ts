@@ -31,6 +31,11 @@ export interface PomodoroSession {
   focusedSeconds: number;
   note?: string;
   tagIds?: string[];
+  /**
+   * Set when focus was cut short (switched to rest or reset) instead of running out. The time still
+   * counts toward focus minutes, but the session doesn't count as a completed pomodoro.
+   */
+  stoppedEarly?: true;
 }
 
 /** A user-defined kind of calendar block, e.g. Focus, Meeting, Lunch. */
@@ -85,4 +90,6 @@ export interface PomodoroState {
   plannedBlocks: PlannedBlock[];
   calendarStartHour: number;
   calendarEndHour: number;
+  /** Which round of built-in block types has been added, so a new one shows up once and stays deleted if removed. */
+  blockTypesVersion: number;
 }

@@ -16,8 +16,16 @@ export const DEFAULT_BLOCK_TYPES: BlockType[] = [
   { id: "focus", name: "Focus", color: "#34d399", countsAsFocus: true },
   { id: "meeting", name: "Meeting", color: "#60a5fa", countsAsFocus: false },
   { id: "lunch", name: "Lunch", color: "#fbbf24", countsAsFocus: false },
-  { id: "break", name: "Break", color: "#a78bfa", countsAsFocus: false }
+  { id: "break", name: "Break", color: "#a78bfa", countsAsFocus: false },
+  { id: "exam", name: "Exam", color: "#f87171", countsAsFocus: false }
 ];
+
+/**
+ * Built-in block types added after the first release, by the version that added them. Saved data older
+ * than a version gets that version's types once; deleting one afterwards sticks.
+ */
+const ADDED_BLOCK_TYPES: Array<{ version: number; ids: string[] }> = [{ version: 2, ids: ["exam"] }];
+const BLOCK_TYPES_VERSION = 2;
 
 export const EMPTY_STATE: PomodoroState = {
   targetPerDay: 8,
@@ -33,7 +41,8 @@ export const EMPTY_STATE: PomodoroState = {
   blockTypes: DEFAULT_BLOCK_TYPES,
   plannedBlocks: [],
   calendarStartHour: 7,
-  calendarEndHour: 22
+  calendarEndHour: 22,
+  blockTypesVersion: BLOCK_TYPES_VERSION
 };
 
 function normalizeNote(raw: unknown): string {
@@ -159,7 +168,8 @@ function normalizeSession(raw: unknown): PomodoroSession | null {
     taskId: typeof maybe.taskId === "string" ? maybe.taskId : null,
     focusedSeconds,
     ...(note ? { note } : {}),
-    ...(Array.isArray(maybe.tagIds) ? { tagIds: maybe.tagIds as string[] } : {})
+    ...(Array.isArray(maybe.tagIds) ? { tagIds: maybe.tagIds as string[] } : {}),
+    ...(maybe.stoppedEarly === true ? { stoppedEarly: true as const } : {})
   };
 }
 
@@ -300,6 +310,19 @@ export function normalizeState(raw: unknown): PomodoroState {
           return true;
         })
     : DEFAULT_BLOCK_TYPES.map((type) => ({ ...type }));
+  const storedVersion = typeof maybe.blockTypesVersion === "number" ? maybe.blockTypesVersion : 1;
+  for (const { version, ids } of ADDED_BLOCK_TYPES) {
+    if (storedVersion >= version) {
+      continue;
+    }
+    for (const id of ids) {
+      const type = DEFAULT_BLOCK_TYPES.find((t) => t.id === id);
+      const taken = blockTypes.some((t) => t.id === id || t.name.toLowerCase() === type?.name.toLowerCase());
+      if (type && !taken) {
+        blockTypes.push({ ...type });
+      }
+    }
+  }
   const typeIds = new Set(blockTypes.map((type) => type.id));
   const plannedBlocks = Array.isArray(maybe.plannedBlocks)
     ? maybe.plannedBlocks.map((block) => normalizeBlock(block, typeIds, taskIds)).filter((block): block is PlannedBlock => block !== null)
@@ -328,7 +351,8 @@ export function normalizeState(raw: unknown): PomodoroState {
     blockTypes,
     plannedBlocks,
     calendarStartHour,
-    calendarEndHour
+    calendarEndHour,
+    blockTypesVersion: Math.max(storedVersion, BLOCK_TYPES_VERSION)
   };
 }
 
@@ -608,7 +632,8 @@ export async function addSession(
   taskId: string | null,
   focusedSeconds: number,
   note = "",
-  tagIds: string[] = []
+  tagIds: string[] = [],
+  stoppedEarly = false
 ): Promise<PomodoroState> {
   const startedIso = toIso(startedAt, "startedAt");
   const endedIso = toIso(endedAt, "endedAt");
@@ -633,7 +658,8 @@ export async function addSession(
           ? Math.max(1, Math.round(focusedSeconds))
           : Math.max(1, Math.round((new Date(endedIso).getTime() - new Date(startedIso).getTime()) / 1000)),
       ...(normalizedNote ? { note: normalizedNote } : {}),
-      ...(normalizedTagIds.length > 0 ? { tagIds: normalizedTagIds } : {})
+      ...(normalizedTagIds.length > 0 ? { tagIds: normalizedTagIds } : {}),
+      ...(stoppedEarly ? { stoppedEarly: true as const } : {})
     });
     data.draftNote = "";
     data.sessions.sort((a, b) => byTime(a.endedAt, b.endedAt));

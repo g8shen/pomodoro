@@ -159,6 +159,7 @@ export default function App() {
   const draftNoteRef = useRef("");
   const draftSaveTimerRef = useRef<number | null>(null);
   const deadlineRef = useRef<number | null>(null);
+  const pausedAtRef = useRef<number | null>(null);
 
   function clearFocusSession() {
     focusStartedAtRef.current = null;
@@ -171,6 +172,36 @@ export default function App() {
     focusStartedAtRef.current = new Date().toISOString();
     sessionTaskIdRef.current = taskId;
     sessionFocusedSecondsRef.current = Math.max(1, seconds);
+  }
+
+  /**
+   * Save the focus done so far when a focus session is cut short (switch to rest, reset), then stop
+   * tracking it. Any amount counts; nothing is saved if no time was focused.
+   */
+  function endFocusEarly() {
+    const startedAt = focusStartedAtRef.current;
+    const plannedSeconds = sessionFocusedSecondsRef.current;
+    const taskId = sessionTaskIdRef.current;
+    clearFocusSession();
+    if (mode !== "focus" || !startedAt || plannedSeconds === null) {
+      return;
+    }
+
+    const now = Date.now();
+    const remaining = isRunning && deadlineRef.current !== null ? Math.max(0, (deadlineRef.current - now) / 1000) : remainingSeconds;
+    const focusedSeconds = Math.round(plannedSeconds - remaining);
+    if (focusedSeconds <= 0) {
+      return;
+    }
+    // A paused session ended when it was paused, not when the button was pressed afterwards.
+    const endedAt = new Date(isRunning ? now : pausedAtRef.current ?? now).toISOString();
+    const note = draftNoteRef.current;
+    cancelDraftSave();
+    setDraftNote("");
+    draftNoteRef.current = "";
+    addSession(startedAt, endedAt, taskId, focusedSeconds, note, state.activeTagIds, true)
+      .then(setState)
+      .catch((err: Error) => setError(err.message));
   }
 
   useEffect(() => {
@@ -319,7 +350,8 @@ export default function App() {
   }, [state.sessions]);
 
   const todaySessions = useMemo(() => state.sessions.filter(isSessionToday), [state.sessions]);
-  const completedToday = todaySessions.length;
+  // Pomodoros that ran out; focus cut short still counts toward "Focus today" minutes, not this.
+  const completedToday = todaySessions.filter((session) => !session.stoppedEarly).length;
   const progressRatio = useMemo(() => {
     if (state.targetPerDay < 1) {
       return 0;
@@ -443,17 +475,19 @@ export default function App() {
       beginFocusTracking(nextRemainingSeconds, state.activeTaskId);
     }
 
+    pausedAtRef.current = null;
     setIsRunning(true);
   }
 
   function pause() {
+    pausedAtRef.current = Date.now();
     setIsRunning(false);
   }
 
   function reset() {
+    endFocusEarly();
     setIsRunning(false);
     setRemainingSeconds(durationFor(mode, state));
-    clearFocusSession();
   }
 
   /**
@@ -463,7 +497,7 @@ export default function App() {
   function toggleMode() {
     const nextMode: Mode = mode === "focus" ? "rest" : "focus";
     const seconds = durationFor(nextMode, state);
-    clearFocusSession();
+    endFocusEarly();
     if (isRunning) {
       // Mode changes while running anchor their own deadline; the countdown effect keeps it.
       deadlineRef.current = Date.now() + seconds * 1000;

@@ -1,10 +1,20 @@
 import { useState } from "react";
 import { Input, Modal, Select, SmallButton } from "./ui";
 import { MAX_BLOCK_TITLE_LENGTH, MAX_TAG_NAME_LENGTH, TAG_COLORS, type BlockInput } from "../lib/storage";
-import { REPEAT_LABELS, minuteToTimeInput, timeInputToMinute } from "../lib/plan";
+import { DAY_MINUTES, REPEAT_LABELS, formatLength, minuteToTimeInput, parseLength, timeInputToMinute } from "../lib/plan";
 import type { BlockType, PlannedBlock, PomodoroTask, Repeat } from "../types";
 
 export type BlockDraft = BlockInput & { occurrenceDay?: string };
+
+/** Blocks end at most at midnight, which the time input shows as 23:59. */
+function endToTimeInput(endMinute: number): string {
+  return endMinute >= DAY_MINUTES ? "23:59" : minuteToTimeInput(endMinute);
+}
+
+function timeInputFromEnd(value: string): number | null {
+  const minute = timeInputToMinute(value);
+  return minute === DAY_MINUTES - 1 ? DAY_MINUTES : minute;
+}
 
 /** Create or edit a planned block. Edits to a repeating block apply to the whole series. */
 export function BlockEditor({
@@ -28,7 +38,8 @@ export function BlockEditor({
   const [title, setTitle] = useState(draft.title);
   const [date, setDate] = useState(draft.date);
   const [start, setStart] = useState(minuteToTimeInput(draft.startMinute));
-  const [end, setEnd] = useState(draft.endMinute >= 24 * 60 ? "23:59" : minuteToTimeInput(draft.endMinute));
+  const [end, setEnd] = useState(endToTimeInput(draft.endMinute));
+  const [length, setLength] = useState(formatLength(draft.endMinute - draft.startMinute));
   const [repeat, setRepeat] = useState<Repeat>(draft.repeat);
   const [taskId, setTaskId] = useState(draft.taskId ?? "");
   const taskOptions = tasks.filter((task) => !task.completedAt || task.id === draft.taskId);
@@ -48,14 +59,44 @@ export function BlockEditor({
     }
   }
 
+  // From and Length set the end; changing From keeps the length and moves the end with it.
+  function changeStart(value: string) {
+    setStart(value);
+    const startMinute = timeInputToMinute(value);
+    const minutes = parseLength(length);
+    if (startMinute !== null && minutes !== null) {
+      setEnd(endToTimeInput(startMinute + minutes));
+    }
+  }
+
+  function changeLength(value: string) {
+    setLength(value);
+    const startMinute = timeInputToMinute(start);
+    const minutes = parseLength(value);
+    if (startMinute !== null && minutes !== null) {
+      setEnd(endToTimeInput(startMinute + minutes));
+    }
+  }
+
+  // Picking an end time directly works too; the length follows it.
+  function changeEnd(value: string) {
+    setEnd(value);
+    const startMinute = timeInputToMinute(start);
+    const endMinute = timeInputFromEnd(value);
+    if (startMinute !== null && endMinute !== null && endMinute > startMinute) {
+      setLength(formatLength(endMinute - startMinute));
+    }
+  }
+
   function save() {
     const startMinute = timeInputToMinute(start);
-    let endMinute = timeInputToMinute(end);
-    if (endMinute === 23 * 60 + 59) {
-      endMinute = 24 * 60;
-    }
+    const endMinute = timeInputFromEnd(end);
     if (startMinute === null || endMinute === null) {
       setError("Enter a start and end time.");
+      return;
+    }
+    if (parseLength(length) === null) {
+      setError("Enter a length like 90, 1:30 or 1h 30m.");
       return;
     }
     void run(() => onSave({ id: draft.id, typeId, title, date, startMinute, endMinute, repeat, ...(taskId ? { taskId } : {}) }));
@@ -126,24 +167,47 @@ export function BlockEditor({
           </div>
         ) : null}
 
-        <div className="grid grid-cols-[1.4fr_1fr_1fr] gap-2">
-          <div>
-            <label className={label} htmlFor="block-date">
-              {repeat === "none" ? "Day" : "Starting"}
-            </label>
-            <input id="block-date" type="date" className={field} value={date} onChange={(e) => setDate(e.target.value)} required />
-          </div>
+        <div>
+          <label className={label} htmlFor="block-date">
+            {repeat === "none" ? "Day" : "Starting"}
+          </label>
+          <input id="block-date" type="date" className={field} value={date} onChange={(e) => setDate(e.target.value)} required />
+        </div>
+
+        <div className="grid grid-cols-3 gap-2">
           <div>
             <label className={label} htmlFor="block-start">
               From
             </label>
-            <input id="block-start" type="time" step={300} className={field} value={start} onChange={(e) => setStart(e.target.value)} required />
+            <input id="block-start" type="time" step={300} className={field} value={start} onChange={(e) => changeStart(e.target.value)} required />
+          </div>
+          <div>
+            <label className={label} htmlFor="block-length">
+              Length
+            </label>
+            <input
+              id="block-length"
+              className={field}
+              value={length}
+              placeholder="1h 30m"
+              title="Minutes (90), h:mm (1:30), or 1h 30m"
+              onChange={(e) => changeLength(e.target.value)}
+              onBlur={() => {
+                // Tidy what was typed, and show the real length if it ran past midnight and got cut.
+                const minutes = parseLength(length);
+                const startMinute = timeInputToMinute(start);
+                if (minutes !== null) {
+                  setLength(formatLength(startMinute === null ? minutes : Math.min(minutes, DAY_MINUTES - startMinute)));
+                }
+              }}
+              required
+            />
           </div>
           <div>
             <label className={label} htmlFor="block-end">
               To
             </label>
-            <input id="block-end" type="time" step={300} className={field} value={end} onChange={(e) => setEnd(e.target.value)} required />
+            <input id="block-end" type="time" step={300} className={field} value={end} onChange={(e) => changeEnd(e.target.value)} required />
           </div>
         </div>
 

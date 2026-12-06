@@ -45,6 +45,9 @@ export function calculateStreak(sessions: PomodoroSession[], targetPerDay: numbe
   const countsByDay = new Map<string, number>();
 
   for (const session of sessions) {
+    if (session.stoppedEarly) {
+      continue;
+    }
     const day = localDayKey(session.endedAt);
     countsByDay.set(day, (countsByDay.get(day) ?? 0) + 1);
   }

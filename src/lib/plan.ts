@@ -59,6 +59,36 @@ export function timeInputToMinute(value: string): number | null {
   return match ? Number(match[1]) * 60 + Number(match[2]) : null;
 }
 
+/** A block length for editing: "45m", "2h", "1h 30m". */
+export function formatLength(minutes: number): string {
+  const safe = Math.max(0, Math.round(minutes));
+  const h = Math.floor(safe / 60);
+  const m = safe % 60;
+  if (h === 0) {
+    return `${m}m`;
+  }
+  return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+/**
+ * Read a typed length in minutes. A bare number is minutes ("90"); also "1:30", "1.5h", "1h30", "1h 30m",
+ * "45 min". Returns null for anything else or a length of zero.
+ */
+export function parseLength(value: string): number | null {
+  const text = value.trim().toLowerCase();
+  let minutes: number | null = null;
+  const clock = /^(\d+):([0-5]?\d)$/.exec(text);
+  const units = /^(?:(\d+(?:\.\d+)?)\s*h(?:ours?|rs?)?)?\s*(?:(\d+)\s*(?:m(?:in(?:ute)?s?)?)?)?$/.exec(text);
+  if (/^\d+$/.test(text)) {
+    minutes = Number(text);
+  } else if (clock) {
+    minutes = Number(clock[1]) * 60 + Number(clock[2]);
+  } else if (units && (units[1] || units[2])) {
+    minutes = Math.round(Number(units[1] ?? 0) * 60) + Number(units[2] ?? 0);
+  }
+  return minutes !== null && minutes > 0 ? minutes : null;
+}
+
 export function formatMinuteOfDay(minute: number): string {
   return new Date(atMinute(startOfDay(Date.now()), minute)).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
@@ -178,7 +208,7 @@ export function sessionsOn(sessions: PomodoroSession[], dayStart: number): numbe
   const end = addDays(dayStart, 1);
   return sessions.filter((session) => {
     const ended = new Date(session.endedAt).getTime();
-    return ended >= dayStart && ended < end;
+    return !session.stoppedEarly && ended >= dayStart && ended < end;
   }).length;
 }
 

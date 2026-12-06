@@ -221,7 +221,9 @@ export function RecentSessions({
               const sessionTags = (session.tagIds ?? []).map((id) => tagById.get(id)).filter((tag): tag is PomodoroTag => !!tag);
               const isEditing = editingKey === key;
               const range = formatRange(session.startedAt, session.endedAt);
-              const duration = `${Math.max(0, Math.round(session.focusedSeconds / 60))}m`;
+              const duration = `${session.focusedSeconds > 0 && session.focusedSeconds < 30 ? "<1" : Math.max(0, Math.round(session.focusedSeconds / 60))}m${
+                session.stoppedEarly ? " · stopped early" : ""
+              }`;
               return (
                 <li
                   key={key}
