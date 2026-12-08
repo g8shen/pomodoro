@@ -584,33 +584,27 @@ export function CalendarView({
                       const h = y(col.dayStart, gap.end) - top;
                       const minutes = (gap.end - gap.start) / 60_000;
                       const label = isWeek ? compact(minutes) : `${formatMinutesForDisplay(minutes)} break`;
-                      const fits = h >= 12;
+                      const column = { left: `calc(${planWidth}% + 2px)`, width: `calc(${100 - planWidth}% - 4px)` };
                       return (
                         <Fragment key={`break-${gap.start}`}>
                           <div
                             onPointerDown={(e) => e.stopPropagation()}
                             title={`Break · ${formatMinutesForDisplay(minutes)}\n${clock(gap.start)} – ${clock(gap.end)}`}
-                            className="absolute z-[1] flex cursor-default items-center justify-center overflow-hidden rounded-sm"
+                            className="absolute z-[1] cursor-default rounded-sm"
                             style={{
                               top,
                               height: h,
-                              left: `calc(${planWidth}% + 2px)`,
-                              width: `calc(${100 - planWidth}% - 4px)`,
+                              ...column,
                               backgroundColor: "rgba(113, 113, 122, 0.08)",
                               backgroundImage: "repeating-linear-gradient(135deg, rgba(113, 113, 122, 0.18) 0 3px, transparent 3px 7px)"
                             }}
-                          >
-                            {fits ? <span className="truncate px-1 text-[10px] leading-3 text-zinc-500">{label}</span> : null}
-                          </div>
-                          {!fits && !isWeek ? (
-                            // Too short to hold its label: float it over the session edges, clear of their text.
-                            <span
-                              className="pointer-events-none absolute right-1 z-[3] rounded-full border border-zinc-800 bg-zinc-950 px-1.5 text-[10px] leading-[10px] text-zinc-500"
-                              style={{ top: top + h / 2 - 6 }}
-                            >
+                          />
+                          {/* Every break gets the same label, centered on the gap; short gaps let it overlap the session edges. */}
+                          <div className="pointer-events-none absolute z-[3] flex h-3 justify-center" style={{ top: top + h / 2 - 6, ...column }}>
+                            <span className="max-w-full truncate rounded-full border border-zinc-800 bg-zinc-950 px-1.5 text-[10px] leading-[10px] text-zinc-500">
                               {label}
                             </span>
-                          ) : null}
+                          </div>
                         </Fragment>
                       );
                     })}
