@@ -70,6 +70,8 @@ export interface PlannedBlock {
   cycle?: PomodoroCycle;
 }
 
+export type CalendarViewMode = "day" | "week";
+
 export interface PomodoroCycle {
   focus: number;
   rest: number;
@@ -90,6 +92,8 @@ export interface PomodoroState {
   plannedBlocks: PlannedBlock[];
   calendarStartHour: number;
   calendarEndHour: number;
+  /** View the calendar opens in. */
+  calendarDefaultView: CalendarViewMode;
   /** Which round of built-in block types has been added, so a new one shows up once and stays deleted if removed. */
   blockTypesVersion: number;
 }

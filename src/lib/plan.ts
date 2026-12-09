@@ -159,14 +159,16 @@ export type PlannedFocus = {
 /**
  * How a stretch of `length` minutes splits into focus rounds: whole focus+rest cycles, then a final
  * round that counts if a full focus fits (its break can spill past the block). 2h at 25/5 → 100 min, 4.
+ * A stretch shorter than one focus round still plans one (shorter) round: 20 min at 25/5 → 20 min, 1.
  */
 export function focusInStretch(length: number, cycle: PomodoroCycle): PlannedFocus {
   const period = cycle.focus + cycle.rest;
   const full = Math.floor(length / period);
   const rest = length - full * period;
+  const lastRound = rest >= cycle.focus || (full === 0 && rest > 0);
   return {
     minutes: full * cycle.focus + Math.min(rest, cycle.focus),
-    pomodoros: full + (rest >= cycle.focus ? 1 : 0)
+    pomodoros: full + (lastRound ? 1 : 0)
   };
 }
 

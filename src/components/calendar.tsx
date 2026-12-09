@@ -16,16 +16,17 @@ import {
   timeInputToMinute,
   type Occurrence
 } from "../lib/plan";
-import type { BlockType, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroTask } from "../types";
+import type { BlockType, CalendarViewMode, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroTask } from "../types";
 
 const HOUR_PX = 48;
 const HOUR_MS = 3_600_000;
 const SNAP_MINUTES = 15;
 const CLICK_BLOCK_MINUTES = 60;
 
-type View = "day" | "week";
+type View = CalendarViewMode;
 
 export type PlannerActions = {
+  setDefaultView: (view: View) => Promise<string | null>;
   createType: (name: string) => Promise<string | null>;
   updateType: (typeId: string, patch: { name?: string; color?: string; countsAsFocus?: boolean }) => Promise<string | null>;
   deleteType: (type: BlockType) => Promise<string | null>;
@@ -86,6 +87,9 @@ function hourLabel(hour: number): string {
 /** Breaks shorter than this aren't labeled (a session that ended and the next started right away). */
 const MIN_BREAK_MS = 60_000;
 
+/** Dark halo so a break label stays readable where it overlaps the sessions around a short gap. */
+const BREAK_LABEL_OUTLINE = "0 0 2px #09090b, 0 0 2px #09090b, 0 0 3px #09090b, 0 0 4px #09090b";
+
 /** Gaps between one focus session ending and the next starting on the same day. */
 function breaksBetween(sessions: Array<{ start: number; end: number }>): Array<{ start: number; end: number }> {
   const sorted = [...sessions].sort((a, b) => a.start - b.start);
@@ -110,11 +114,14 @@ export function CalendarView({
   plannedBlocks,
   startHour,
   endHour,
+  defaultView,
   actions,
   onOpenDraft,
   jumpTo,
   cycle
 }: {
+  /** View the calendar opens in. */
+  defaultView: View;
   sessions: PomodoroSession[];
   taskById: Map<string, PomodoroTask>;
   colorFor: (session: PomodoroSession) => string;
@@ -132,7 +139,7 @@ export function CalendarView({
 }) {
   const [now, setNow] = useState(() => Date.now());
   const today = startOfDay(now);
-  const [view, setView] = useState<View>("week");
+  const [view, setView] = useState<View>(defaultView);
   const [anchor, setAnchor] = useState(today);
   const [showSettings, setShowSettings] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
@@ -142,6 +149,11 @@ export function CalendarView({
     const id = window.setInterval(() => setNow(Date.now()), 60_000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Saved settings load after the first render; follow them (and any later change to the setting).
+  useEffect(() => {
+    setView(defaultView);
+  }, [defaultView]);
 
   useEffect(() => {
     if (jumpTo) {
@@ -359,6 +371,8 @@ export function CalendarView({
           blocks={plannedBlocks}
           startHour={startHour}
           endHour={endHour}
+          defaultView={defaultView}
+          onDefaultView={actions.setDefaultView}
           onCreate={actions.createType}
           onUpdate={actions.updateType}
           onDelete={actions.deleteType}
@@ -601,7 +615,7 @@ export function CalendarView({
                           />
                           {/* Every break gets the same label, centered on the gap; short gaps let it overlap the session edges. */}
                           <div className="pointer-events-none absolute z-[3] flex h-3 justify-center" style={{ top: top + h / 2 - 6, ...column }}>
-                            <span className="max-w-full truncate rounded-full border border-zinc-800 bg-zinc-950 px-1.5 text-[10px] leading-[10px] text-zinc-500">
+                            <span className="max-w-full truncate text-[10px] leading-3 text-zinc-400" style={{ textShadow: BREAK_LABEL_OUTLINE }}>
                               {label}
                             </span>
                           </div>

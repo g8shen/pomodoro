@@ -1,8 +1,8 @@
 import { useState } from "react";
-import { Input, Modal, Select, SmallButton } from "./ui";
+import { Input, Modal, Segmented, Select, SmallButton } from "./ui";
 import { MAX_BLOCK_TITLE_LENGTH, MAX_TAG_NAME_LENGTH, TAG_COLORS, type BlockInput } from "../lib/storage";
 import { DAY_MINUTES, REPEAT_LABELS, formatLength, minuteToTimeInput, parseLength, timeInputToMinute } from "../lib/plan";
-import type { BlockType, PlannedBlock, PomodoroTask, Repeat } from "../types";
+import type { BlockType, CalendarViewMode, PlannedBlock, PomodoroTask, Repeat } from "../types";
 
 export type BlockDraft = BlockInput & { occurrenceDay?: string };
 
@@ -258,6 +258,8 @@ export function PlannerSettings({
   blocks,
   startHour,
   endHour,
+  defaultView,
+  onDefaultView,
   onCreate,
   onUpdate,
   onDelete,
@@ -267,6 +269,8 @@ export function PlannerSettings({
   blocks: PlannedBlock[];
   startHour: number;
   endHour: number;
+  defaultView: CalendarViewMode;
+  onDefaultView: (view: CalendarViewMode) => Promise<string | null>;
   onCreate: (name: string) => Promise<string | null>;
   onUpdate: (typeId: string, patch: { name?: string; color?: string; countsAsFocus?: boolean }) => Promise<string | null>;
   onDelete: (type: BlockType) => Promise<string | null>;
@@ -303,6 +307,19 @@ export function PlannerSettings({
 
   return (
     <div className="space-y-4 rounded-md border border-zinc-800 bg-zinc-950/60 p-4">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        <span className="text-[11px] uppercase tracking-wide text-zinc-500">Open in</span>
+        <Segmented<CalendarViewMode>
+          label="Calendar opens in"
+          value={defaultView}
+          onChange={(view) => void onDefaultView(view).then(setError)}
+          options={[
+            { value: "day", label: "Day" },
+            { value: "week", label: "Week" }
+          ]}
+        />
+      </div>
+
       <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
         <span className="text-[11px] uppercase tracking-wide text-zinc-500">Show hours</span>
         <Select

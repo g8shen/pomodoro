@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Select, SmallButton } from "./ui";
 import { TagChip, TagPicker } from "./tags";
 import { MAX_NOTE_LENGTH } from "../lib/storage";
-import { UNGROUPED_COLOR, colorForTaskId } from "../lib/colors";
+import { taskColor } from "../lib/colors";
 import type { PomodoroSession, PomodoroTag, PomodoroTask } from "../types";
 
 export type SessionPatch = { taskId: string | null; tagIds: string[]; note: string };
@@ -24,7 +24,7 @@ function formatRange(startIso: string, endIso: string): { day: string; times: st
 }
 
 function TaskLabel({ task }: { task: PomodoroTask | null }) {
-  const color = task ? colorForTaskId(task.id) : UNGROUPED_COLOR;
+  const color = taskColor(task?.id);
   return (
     <span className={`inline-flex min-w-0 items-center gap-1.5 text-xs ${task ? "text-zinc-300" : "text-zinc-500"}`}>
       <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: color }} />
@@ -74,7 +74,7 @@ function SessionEditor({
         value={taskId ?? ""}
         onChange={(e) => setTaskId(e.target.value || null)}
         leading={
-          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: taskId ? colorForTaskId(taskId) : UNGROUPED_COLOR }} />
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: taskColor(taskId) }} />
         }
       >
         <option value="">Unassigned</option>
@@ -289,7 +289,7 @@ export function RecentSessions({
                       {session.note ? (
                         <p
                           className="line-clamp-2 whitespace-pre-wrap break-words border-l-2 pl-3 text-[13px] leading-relaxed text-zinc-400"
-                          style={{ borderColor: `${task ? colorForTaskId(task.id) : UNGROUPED_COLOR}80` }}
+                          style={{ borderColor: `${taskColor(task?.id)}80` }}
                         >
                           {session.note}
                         </p>

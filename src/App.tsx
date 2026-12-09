@@ -7,7 +7,7 @@ import { TaskList } from "./components/tasks";
 import { BlockEditor, type BlockDraft } from "./components/planner";
 import { TagChip, TagManager, TagPicker } from "./components/tags";
 import { calculateStreak, formatMinutesForDisplay, formatTime, isSessionToday, localDayKey, minutesToSeconds } from "./lib/time";
-import { UNGROUPED_COLOR, colorForTaskId } from "./lib/colors";
+import { NO_TASK_COLOR, UNGROUPED_COLOR, colorForTaskId, taskColor } from "./lib/colors";
 import {
   blockLengthForFocus,
   DAY_MINUTES,
@@ -44,6 +44,7 @@ import {
   skipBlockOccurrence,
   updateAutoSwitch,
   updateBlockType,
+  updateCalendarDefaultView,
   updateCalendarHours,
   updateDraftNote,
   updateDurations,
@@ -159,7 +160,6 @@ export default function App() {
   const draftNoteRef = useRef("");
   const draftSaveTimerRef = useRef<number | null>(null);
   const deadlineRef = useRef<number | null>(null);
-  const pausedAtRef = useRef<number | null>(null);
 
   function clearFocusSession() {
     focusStartedAtRef.current = null;
@@ -175,7 +175,7 @@ export default function App() {
   }
 
   /**
-   * Save the focus done so far when a focus session is cut short (switch to rest, reset), then stop
+   * Save the focus done so far when a focus session is cut short (stop, switch to rest), then stop
    * tracking it. Any amount counts; nothing is saved if no time was focused.
    */
   function endFocusEarly() {
@@ -193,8 +193,8 @@ export default function App() {
     if (focusedSeconds <= 0) {
       return;
     }
-    // A paused session ended when it was paused, not when the button was pressed afterwards.
-    const endedAt = new Date(isRunning ? now : pausedAtRef.current ?? now).toISOString();
+    // There's no pause, so a session runs without gaps: its span on the calendar matches its focus time.
+    const endedAt = new Date(now).toISOString();
     const note = draftNoteRef.current;
     cancelDraftSave();
     setDraftNote("");
@@ -308,7 +308,7 @@ export default function App() {
       } finally {
         if (state.autoSwitch) {
           // Queue up the next phase (following whatever mode just finished, including one picked by hand)
-          // but leave it paused: the user presses Start when ready. Start begins focus tracking.
+          // but leave it stopped: the user presses Start when ready. Start begins focus tracking.
           const nextMode: Mode = mode === "focus" ? "rest" : "focus";
           setIsRunning(false);
           setMode(nextMode);
@@ -410,7 +410,7 @@ export default function App() {
       .map(([key, { minutes, notes }]) => {
         const base = { id: `${summaryGroup}:${key}`, minutes, notes: notes.reverse() };
         if (key === UNGROUPED_KEY) {
-          return { ...base, name: summaryGroup === "task" ? "Unassigned" : "Untagged", color: UNGROUPED_COLOR };
+          return { ...base, name: summaryGroup === "task" ? "Unassigned" : "Untagged", color: summaryGroup === "task" ? NO_TASK_COLOR : UNGROUPED_COLOR };
         }
         if (summaryGroup === "tag") {
           const tag = tagById.get(key);
@@ -475,24 +475,22 @@ export default function App() {
       beginFocusTracking(nextRemainingSeconds, state.activeTaskId);
     }
 
-    pausedAtRef.current = null;
     setIsRunning(true);
   }
 
-  function pause() {
-    pausedAtRef.current = Date.now();
-    setIsRunning(false);
-  }
-
-  function reset() {
+  /**
+   * End the current run. There's no pause: a pause left a gap inside the session, so its block on the
+   * calendar ran longer than the focus it held. Focus done so far is saved (cut short) and the timer
+   * goes back to the full length for the next Start.
+   */
+  function stop() {
     endFocusEarly();
     setIsRunning(false);
     setRemainingSeconds(durationFor(mode, state));
   }
 
   /**
-   * Switch focus/rest. A running timer keeps running in the new mode; an idle or paused timer stays
-   * paused until Start is pressed.
+   * Switch focus/rest. A running timer keeps running in the new mode; an idle timer waits for Start.
    */
   function toggleMode() {
     const nextMode: Mode = mode === "focus" ? "rest" : "focus";
@@ -511,7 +509,7 @@ export default function App() {
   }
 
   /**
-   * Save new durations. If the current mode's length changed, the running/paused countdown keeps the
+   * Save new durations. If the current mode's length changed, the running or waiting countdown keeps the
    * time already elapsed and just moves its end (e.g. 10 min into a 25 min focus, switching to 50 leaves 40).
    */
   async function applyDurations(focusMinutes: number, restMinutes: number): Promise<boolean> {
@@ -884,7 +882,8 @@ export default function App() {
       }
       return attempt(() => removeBlockType(type.id));
     },
-    setHours: (start, end) => attempt(() => updateCalendarHours(start, end))
+    setHours: (start, end) => attempt(() => updateCalendarHours(start, end)),
+    setDefaultView: (view) => attempt(() => updateCalendarDefaultView(view))
   };
 
   return (
@@ -1029,10 +1028,9 @@ export default function App() {
             </form>
           )}
           <div className="flex flex-wrap items-center justify-center gap-3">
-            <Button onClick={isRunning ? pause : start}>
-              {isRunning ? "Pause" : "Start"}
+            <Button onClick={isRunning ? stop : start} title={isRunning ? "End this session and save the focus done so far" : undefined}>
+              {isRunning ? "Stop" : "Start"}
             </Button>
-            <Button onClick={reset}>Reset</Button>
             <Button
               className={isRestMode ? "border-sky-700 bg-sky-900/50 hover:bg-sky-800/60" : ""}
               onClick={toggleMode}
@@ -1055,7 +1053,7 @@ export default function App() {
                   leading={
                     <span
                       className="h-2 w-2 rounded-full"
-                      style={{ backgroundColor: activeTask ? colorForTaskId(activeTask.id) : UNGROUPED_COLOR }}
+                      style={{ backgroundColor: taskColor(activeTask?.id) }}
                     />
                   }
                 >
@@ -1206,11 +1204,12 @@ export default function App() {
           <CalendarView
             sessions={state.sessions}
             taskById={taskById}
-            colorFor={(session) => (session.taskId ? colorForTaskId(session.taskId) : UNGROUPED_COLOR)}
+            colorFor={(session) => taskColor(session.taskId)}
             blockTypes={state.blockTypes}
             plannedBlocks={state.plannedBlocks}
             startHour={state.calendarStartHour}
             endHour={state.calendarEndHour}
+            defaultView={state.calendarDefaultView}
             actions={plannerActions}
             onOpenDraft={setBlockDraft}
             jumpTo={calendarJump}

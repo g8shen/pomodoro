@@ -1,4 +1,4 @@
-import type { BlockType, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask, Repeat } from "../types";
+import type { BlockType, CalendarViewMode, PlannedBlock, PomodoroCycle, PomodoroSession, PomodoroState, PomodoroTag, PomodoroTask, Repeat } from "../types";
 
 const STORAGE_KEY = "pomodoro-data";
 export const MAX_NOTE_LENGTH = 2000;
@@ -42,6 +42,7 @@ export const EMPTY_STATE: PomodoroState = {
   plannedBlocks: [],
   calendarStartHour: 7,
   calendarEndHour: 22,
+  calendarDefaultView: "week",
   blockTypesVersion: BLOCK_TYPES_VERSION
 };
 
@@ -352,6 +353,7 @@ export function normalizeState(raw: unknown): PomodoroState {
     plannedBlocks,
     calendarStartHour,
     calendarEndHour,
+    calendarDefaultView: maybe.calendarDefaultView === "day" ? "day" : "week",
     blockTypesVersion: Math.max(storedVersion, BLOCK_TYPES_VERSION)
   };
 }
@@ -787,6 +789,15 @@ export async function updateCalendarHours(startHour: number, endHour: number): P
   return update((data) => {
     data.calendarStartHour = startHour;
     data.calendarEndHour = endHour;
+  });
+}
+
+export async function updateCalendarDefaultView(view: CalendarViewMode): Promise<PomodoroState> {
+  if (view !== "day" && view !== "week") {
+    throw new Error("Calendar view must be day or week.");
+  }
+  return update((data) => {
+    data.calendarDefaultView = view;
   });
 }
 
